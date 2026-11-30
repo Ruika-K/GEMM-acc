@@ -24,6 +24,8 @@ module gemm_cg #(
         assign gclk_o = clk_i & en_l;
     end else begin : g_free
         assign gclk_o = clk_i;
+        logic unused;
+        assign unused = en_i;    // no gate: the enable is not needed
     end
 
 endmodule
