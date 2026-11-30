@@ -28,12 +28,16 @@ OpenROAD):
   minutes. The price of hierarchy is 15 - 20 % die area.
 * The complete chip placed and routed: the 64 PE macros, 16 OpenRAM SRAM
   macros for the operand memories and 22 000 standard cells on 9.9 mm2,
-  **189 MHz at the slow corner** (373 MHz typical) between registers, no
-  routing violations, gate-level simulation of the routed netlist with the
-  SRAM models. The PEs get a clock tree built by hand, an H-tree over the
+  **197 MHz at the slow corner** (376 MHz typical) between registers, as
+  fast as the array alone, no routing violations, gate-level simulation of
+  the routed netlist with the SRAM models. The PEs get a clock tree built by hand, an H-tree over the
   grid: 0.008 ns of skew between neighbouring PEs, where the tool's tree had
   0.55 ns. The SRAMs' own timing comes from models that cannot be trusted,
-  so the paths through them are reported apart.
+  so the paths through them are reported apart. The last 4 %, from 189 MHz,
+  came from making the late handshake signals choose only in the last gate
+  before a register (ABC, synthesising module by module, cannot move logic
+  across a module boundary), a split subtractor in the tile iterators, a
+  duplicated start pulse and the PE clock 0.4 ns later.
 * Power from simulated activity: a gate-level simulation of the routed chip
   writes the switching of every net, OpenSTA turns it into power with the
   extracted parasitics. **31 - 44 pJ per multiply-accumulate** at the typical
@@ -42,20 +46,21 @@ OpenROAD):
   accelerator is idle: **idle power from 119 to 12 mW** at 100 MHz, with the
   clock tree rebuilt around the gate.
 * Sign-off checks with the foundry's rules (Magic, Netgen, KLayout): the PE
-  macro and the chip are clean in DRC, LVS (the chip: 21 225 devices,
-  25 854 nets) and antenna. Getting there took patches for metal pieces the
-  router left below the minimum area, a well tap for every n-well in the
-  narrow channels between the PEs, and 699 antenna diodes.
+  macro is clean in DRC, LVS and antenna; the chip is clean in DRC and LVS
+  (21 830 devices, 26 385 nets), with 1 antenna net left. Getting there took
+  patches for metal pieces the router left below the minimum area, a well
+  tap for every n-well in the narrow channels between the PEs, and 1006
+  antenna diodes.
 * Static IR drop (OpenROAD's PDNSim, with the currents of the simulated
   workload): fed from the edges of the core, as from a pad ring, the first
   power grid lost **0.38 V** on the way to the middle of the die. A power
-  ring and wider, twice as many met5 stripes bring it to **32 mV (1.8 %)**
-  at 189 MHz, for 2 % of die area.
+  ring and wider, twice as many met5 stripes bring it to **33 mV (1.9 %)**
+  at 197 MHz, for 2 % of die area.
 * Electromigration: the current in every piece of the power grid (from the
   IR drop analysis) and an estimate for every signal net (capacitance,
   transition time, simulated activity) against the process limits per um of
   wire and per via cut. Nothing over the limit; the closest is a via between
-  the grid and an SRAM, at 87 %.
+  the grid and an SRAM, at 91 %.
 * The two steps that got it there from 89 MHz, both found by following the
   critical path. First the accumulator: it saves a carry every few bits
   instead of propagating it through 32 (`ACC_SEG`, 121 MHz). Then the

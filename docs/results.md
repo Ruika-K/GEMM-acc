@@ -7,10 +7,10 @@ is the main target, and an FPGA implementation used as a prototype.
 |------|-------|
 | ASIC, sky130, synthesis and pre-layout timing | done |
 | ASIC, sky130, place and route of the array | done up to 16 x 16 (16 x 16 hierarchically, with the PE as a hard macro) |
-| ASIC, sky130, place and route of the complete chip | done: 8 x 8 array, SRAM macros, clock gating, 9.9 mm2, 189 MHz at the slow corner |
-| ASIC, sky130, sign-off checks (DRC, LVS, antenna) | done for the PE macro and the chip: all clean |
-| ASIC, sky130, static IR drop of the chip | done: 32 mV worst (1.8 %) with the supply from the core edges, after a power ring and wider met5 stripes (383 mV before) |
-| ASIC, sky130, electromigration of the chip | done: power grid and signal nets within the process limits, the closest at 87 % (a via between the grid and an SRAM) |
+| ASIC, sky130, place and route of the complete chip | done: 8 x 8 array, SRAM macros, clock gating, 9.9 mm2, 197 MHz at the slow corner |
+| ASIC, sky130, sign-off checks (DRC, LVS, antenna) | done: the PE macro all clean; the chip clean in DRC and LVS, 1 antenna net left |
+| ASIC, sky130, static IR drop of the chip | done: 33 mV worst (1.9 %) with the supply from the core edges, after a power ring and wider met5 stripes (383 mV before) |
+| ASIC, sky130, electromigration of the chip | done: power grid and signal nets within the process limits, the closest at 91 % (a via between the grid and an SRAM) |
 | ASIC, sky130, power of the chip from simulated activity | done: 31 - 44 pJ per multiply-accumulate; idle 12 mW at 100 MHz with clock gating (119 mW without) |
 | FPGA, Lattice ECP5 (Yosys + nextpnr) | done |
 | FPGA, Xilinx Zynq-7000 (Vivado) | done |
@@ -629,30 +629,28 @@ an 8 x 8 array, `MUL_CS = 1`, `ACC_SEG = 4`, default memory sizes.
 | Die | 2.82 x 3.52 mm = 9.92 mm2 |
 | Macros | 64 PEs (0.90 mm2); 16 OpenRAM SRAMs (3.80 mm2): 4 x 2 KB each for A and B, 8 x 1 KB for the bias |
 | Standard cells | 22 300, 0.42 mm2: skew and de-skew lines, final adders, output FIFO, control, AXI |
-| Fmax between registers, typical / slow / fast | **373 / 189 / 567 MHz** |
+| Fmax between registers, typical / slow / fast | **376 / 197 / 587 MHz** |
 | Clock skew between neighbouring PEs, slow corner | 0.008 ns at most (hand-built H-tree, see below) |
-| Paths into and out of the SRAMs, slow corner, 5 ns | worst slack -0.05 ns, with the SRAMs' own times from their models (see below) |
-| Clock gate enable, slow corner | met, +0.61 ns |
-| Hold between registers | met at every corner, worst +0.110 ns |
+| Paths into and out of the SRAMs, slow corner, 5 ns | worst slack -0.22 ns, with the SRAMs' own times from their models (see below and [The last paths](#the-last-paths-189-to-197-mhz)) |
+| Clock gate enable, slow corner | met, +0.37 ns |
+| Hold between registers | met at every corner, worst +0.092 ns |
 | Routing violations | 0 (the router's own check) |
-| Sign-off checks | DRC with the foundry rules: 0 errors; LVS: match; antenna: 0 (see [Sign-off checks](#asic-sign-off-checks)) |
-| Added for sign-off | 699 antenna diodes, 1295 well taps, 644 metal patches |
-| Power grid | a ring around the core, met5 stripes 4 um wide (two pairs per row of PEs), met4 straps in the channels; static IR drop 32 mV worst with the supply from the core edges (see [IR drop](#asic-ir-drop)) |
-| Run time | 40 minutes, plus 2 for the PE macro |
+| Sign-off checks | DRC with the foundry rules: 0 errors; LVS: match; antenna: 1 net (see [Sign-off checks](#asic-sign-off-checks)) |
+| Added for sign-off | 1006 antenna diodes, 1295 well taps, 641 metal patches |
+| Power grid | a ring around the core, met5 stripes 4 um wide (two pairs per row of PEs), met4 straps in the channels; static IR drop 33 mV worst with the supply from the core edges (see [IR drop](#asic-ir-drop)) |
+| Run time | 37 minutes, plus 2 for the PE macro |
 | Gate-level simulation | the routed netlist with the SRAM models passes all 15 top-level tests, with every register starting at 0 and again at 1; cycle counts equal to the RTL (run again on the layout after the sign-off changes) |
 
-**Routed, the chip runs at 189 MHz at the slow corner, above the 162 MHz of
-synthesis** (timing repair sizes up cells on the critical paths by more than
-the wires cost, as for the array alone). The array on its own reaches
-197 - 199 MHz; inside the chip, the paths between PEs are as fast as that
-(the worst is inside a single PE, the macro's own limit). The slowest path
-is now inside the output stream, from the output FIFO to the tile iterator
-of the output (-0.29 ns). How the
-chip got from 183 to 194 MHz: the clock tree of the PEs (183 to 187 MHz),
-the paths around the array (187 to 193 MHz), and the clock tree as rebuilt
-for clock gating (194 MHz), below. The changes for the sign-off checks
-(diodes and extra well taps, which move cells) cost 2 MHz, the power grid
-rebuilt for IR drop 3 more: 189 MHz.
+**Routed, the chip runs at 197 MHz at the slow corner, as fast as the array
+alone** (197 - 199 MHz; the PE macro's own paths, 199 MHz, are 0.05 ns
+behind the slowest path of the chip). Synthesis alone reports 142 MHz:
+timing repair sizes up cells on the critical paths by more than the wires
+cost. How the chip got from 183 to 197 MHz: the clock tree of the PEs (183
+to 187 MHz), the paths around the array (187 to 193 MHz), the clock tree as
+rebuilt for clock gating (194 MHz), below; the changes for the sign-off
+checks (diodes and extra well taps, which move cells) cost 2 MHz, the power
+grid rebuilt for IR drop 3 more (189 MHz); the last control paths and the
+PE clock took it to 197 MHz ([The last paths](#the-last-paths-189-to-197-mhz)).
 
 Floorplan: the memories sit where their data goes. A (one operand per array
 row) is west of the array, with the macros of lanes 0 - 3 next to rows 0 - 3;
@@ -827,12 +825,92 @@ Hold from the chip inputs is left open, as in the hierarchical flow
 (-1.6 ns at the slow corner): the inputs are constrained to the ideal clock
 edge, and the registers inside see the clock 2 - 3 ns later.
 
+## The last paths: 189 to 197 MHz
+
+After the power grid (step 14) the chip ran at 189 MHz. Sorted by where
+they start and end, the paths below 5 ns at the slow corner were:
+
+| Worst slack | Paths |
+|---|---|
+| -0.29 ns | output FIFO to the tile iterator of the output stream |
+| -0.17 ns | skew lines of A and B into the multipliers of the first row and column of PEs |
+| -0.15, -0.11 ns | the start pulse of the register block to the output stream and the sequencer |
+| -0.06 ns | controller to the tile iterator of the D stream |
+| -0.05 - 0 ns | register block internals, loader, configuration into the iterators |
+| -0.027 ns | inside every PE: the PE macro's own limit, 199 MHz |
+
+Four rounds of place and route, each one after the changes below:
+
+| Round | Change | Slow corner | Worst paths left |
+|---|---|---|---|
+| 1 | registers of the tile iterator behind a multiplexer module of their own; start pulse duplicated | 189 MHz | the iterator's 16-bit subtraction itself (-0.28 ns), output FIFO (-0.12 ns) |
+| 2 | remaining counts as split counters (`gemm_rem`); iterator registers load while idle | **194 MHz** | output FIFO (-0.14 ns), skew lines into the PEs (-0.07 ns) |
+| 3 | head of the output FIFO behind a multiplexer module; PE clock one step later | 195 MHz | output FIFO (-0.13 ns) |
+| 4 | the FIFO's pop on the very last multiplexer | **197 MHz** | output FIFO tags (-0.08 ns), loader (-0.06 ns), start into the sequencer (-0.05 ns) |
+
+* **A late signal has to choose last.** The tile iterator's next state
+  (rows and columns left, the size of the next tile) depends only on its
+  registers; the late input is `next_i`, "advance now", which depends on the
+  output handshake. In one module, ABC (which does not know which inputs
+  are late) merged that choice into the 16-bit subtraction of the remaining
+  rows and left five gates after `next_i`. The registers now sit behind
+  `gemm_sel_reg` (`rtl/gemm_reg.sv`), a module of its own: the synthesis
+  works module by module, so the late enable only reaches the select of the
+  last multiplexer. The head of the output FIFO (257 bits) had the same
+  problem with the pop, and the same fix. `(* keep *)` on the wires in
+  between was tried first: the wires were kept, but ABC still put
+  `next_i` four gates deep.
+* **Then the subtraction itself was the slowest path** (-0.28 ns): a borrow
+  chain through 16 bits, which ABC had hidden inside the merged logic.
+  `gemm_rem` splits it as `gemm_dcnt` does for the counters of the loader:
+  the low half takes the step, the high half is kept as high - 1 and "high
+  is 0" and only takes the borrow. Two chains of 8 bits side by side.
+* **The start pulse** went from one register in the register block to the
+  sequencer, its three tile iterators and the output stream: buffer trees of
+  57 and 19, later 70, 25 and 12 loads. The output stream now has a copy of
+  its own (`gemm_reg`, again a module of its own: synthesis merges identical
+  registers of one module, and an attribute on the register did not survive
+  the mapping to flip-flops with reset), and the iterators load their first
+  tile in every idle cycle as well as on start, so the start pulse reaches
+  one gate per iterator instead of every register.
+* **The PEs get the clock later**: 0.77 ns after the registers around the
+  array instead of 0.39 (`PE_CLK_LATE = 0.75`, four delay buffers at the root
+  of the PE tree). The paths into the first row and column, from the skew
+  lines, were at -0.17 ns; the paths out of the PEs had +3.2 ns to give.
+  Hold into the PEs at the fast corner went from +0.24 to +0.09 ns.
+* **Antenna repair with a margin.** On the layouts of this step the repair
+  after detailed routing went round in circles (10, 7, 8, 8 nets: rerouting
+  the repaired nets pushed others over); with `-ratio_margin 10`, nets
+  within 10 % of a limit get a diode as well.
+
+Two things did not work, besides the attribute: `PE_CLK_LATE = 0.55` gave
+the same two delay buffers as 0.35 (the flow adds buffers while the gap is
+more than half a buffer), and between round 1 and 2 the iterators loaded
+only while idle, without start: an iterator that is never advanced to its
+end, the bias stream of a run without bias, is still valid at the next
+start, and the top-level tests hung.
+
+The chip now runs at 197 MHz, the speed of the array alone (197 - 199 MHz);
+the PE macro's own paths (199 MHz) are 0.05 ns behind the slowest path.
+Synthesis alone reports 142 instead of 162 MHz: with the module boundaries
+ABC can no longer restructure across, the unsized netlist is slower, and
+timing repair after placement more than makes up for it.
+
+What got worse: the paths through the SRAMs. The SRAM clock pins are spread
+over 0.48 ns (2.20 - 2.67 ns at the slow corner, 32 pins in three corners
+of the die), so either the macro that gets the clock last has its read
+data late, or the one that gets it first sees its inputs late. Which one
+depends on how clock tree synthesis builds the SRAM tree: in round 3 the
+paths into the SRAMs were at -0.21 ns, in round 4 the paths out of them at
+-0.22 ns (before this step: -0.05 ns). These paths are reported apart; the
+SRAM models are not reliable to that degree anyway (see above).
+
 ## Not done yet
 
 * Timing of the SRAM macros from a characterisation that can be trusted.
-* The last 5 % against the array alone (189 against 197 - 199 MHz): the
-  output stream (-0.29 ns), then the paths into the array from registers
-  late in their clock tree.
+* A clock tree for the SRAMs that does not spread their clock pins over
+  0.48 ns (an H-tree per memory, as for the PEs): the paths through the
+  SRAMs are at -0.22 ns.
 * The broadcast baseline at 16 x 16 in a full or hierarchical flow; the
   systolic array has both.
 * Hold from the inputs of the array and of the chip, which the hierarchical
@@ -869,7 +947,7 @@ the typical corner. Numbers in `syn/asic/power_results.csv`.
 The simulation clock is 10 ns: the OpenRAM simulation models put the read
 data 3 ns after the falling edge, which a 5 ns clock does not leave room for.
 Power is therefore given at 100 MHz. Dynamic power scales with the frequency
-(leakage is 0.2 mW); at the 189 MHz of the slow corner it would be 1.9 times
+(leakage is 0.2 mW); at the 197 MHz of the slow corner it would be 2.0 times
 as much. Energy per operation does not depend on the frequency.
 
 The SRAM models charge the energy of a full access on every clock edge,
@@ -887,8 +965,8 @@ Without clock gating (as first measured) and with it (the chip as it is now, mea
 | Total, SRAMs as modelled / only when selected | 243 / 177 mW | **222 / 155 mW** | 194 / 119 mW | **87 / 12 mW** |
 | PE array (64 macros, their own clock trees included) | 85.6 mW | 85.4 mW | 42.7 mW | 0.0 mW |
 | SRAMs, as modelled / only when selected | 75.1 / 8.8 mW | 75.1 / 8.8 mW | 75.1 / 0 mW | 75.1 / 0 mW |
-| Clock tree of the top level | 43.1 mW | 22.0 mW | 43.1 mW | 7.0 mW |
-| Everything else (skew lines, final adders, FIFO, control, AXI) | 39.5 mW | 39.3 mW | 33.1 mW | 4.8 mW |
+| Clock tree of the top level | 43.1 mW | 22.0 mW | 43.1 mW | 7.4 mW |
+| Everything else (skew lines, final adders, FIFO, control, AXI) | 39.5 mW | 39.4 mW | 33.1 mW | 4.8 mW |
 | Energy per multiply-accumulate | 48.8 / 35.5 pJ | **44.5 / 31.2 pJ** | | |
 | Efficiency (2 operations per multiply-accumulate) | 0.041 / 0.056 TOPS/W | 0.045 / 0.064 TOPS/W | | |
 | OpenSTA's default activity instead (inputs toggle in 10 % of cycles) | 196 mW | 134 mW | 196 mW | 134 mW |
@@ -990,9 +1068,9 @@ polygons that would go to the foundry (GDS), with the foundry's rules:
 |---|---|---|
 | DRC, KLayout (front end, back end, off-grid) | 0 | 0 |
 | DRC, Magic (full rule set) | 0 | not run (hours for the chip) |
-| LVS | circuits match (895 devices, 949 nets) | circuits match (21 225 devices, 25 854 nets) |
-| Antenna | 0 | 0 |
-| Added for it: metal patches / diodes / well taps | 3 / 2 / 0 | 644 / 699 / 1295 |
+| LVS | circuits match (895 devices, 949 nets) | circuits match (21 830 devices, 26 385 nets) |
+| Antenna | 0 | 1 net |
+| Added for it: metal patches / diodes / well taps | 3 / 2 / 0 | 641 / 1006 / 1295 |
 
 The SRAMs are in the DRC with their own layouts, less five implant and
 well rules that the PDK's deck itself does not apply inside SRAM cells (its
@@ -1039,10 +1117,16 @@ The first runs found these, in the order they were fixed:
   routing and before writing the netlist.
 * **Antennas: 2 nets in the PE, 779 in the chip.** The flow now repairs them
   after global routing, with diodes and jumps to higher layers, and after
-  detailed routing it checks, repairs and routes again up to six times. On
-  the final layout: 132, 11, 3, 2, then 0 nets. (With three rounds, one net
-  of the register clock tree was left on the layout of step 13, two nets on
-  the first layout with the power ring.)
+  detailed routing it checks, repairs and routes again up to six times.
+  (With three rounds, one net of the register clock tree was left on the
+  layout of step 13, two nets on the first layout with the power ring; with
+  six, none on the layout of step 14.) On the layouts of step 16 the rounds
+  went in circles (10, 7, 8, 8 nets), and the repair now also gives a diode
+  to nets within 10 % of a limit (`-ratio_margin 10`): 28, 3, 2, 1, 1. The
+  net left (`c_row[162]`, a bit of the output FIFO's data) already has six
+  diodes; the pin over the limit is at the end of a long met1 wire that
+  none of them sits on, and each round put its diode elsewhere. It needs a
+  diode at that pin or the wire on another layer.
 * **The GDS itself.** Magic took more than 15 minutes and 6.8 GB to write
   the chip's GDS, and its GDS had 6 implant errors (psdm and nsdm, at the
   boundary between cells) that the cells' own layouts do not have. KLayout
@@ -1059,6 +1143,7 @@ tests, registers starting at 0 and at 1).
 
 Not covered yet:
 
+* the last antenna net (above);
 * dynamic IR drop (static IR drop and electromigration: see
   [IR drop](#asic-ir-drop) and [Electromigration](#asic-electromigration));
 * metal fill and density rules, which the foundry needs before
@@ -1104,14 +1189,17 @@ switching activity of the gate-level simulation:
 
 What it costs in time: the flat timing analysis once more with the slow
 corner's library at 1.40 V instead of 1.60 V (`STA_SS_LIB` in
-`sta_flat.tcl`): 126 instead of 189 MHz, about 0.3 MHz per mV. The
+`sta_flat.tcl`): 130 instead of 197 MHz, about 0.34 MHz per mV. The
 worst drop of VPWR and VGND together, applied to every cell (pessimistic:
 most cells see much less), gives the last column.
 
-| Slow corner, 189 MHz | VPWR drop | VGND rise | inside the PE | worst total | slow corner with it |
+| Slow corner, 197 MHz | VPWR drop | VGND rise | inside the PE | worst total | slow corner with it |
 |---|---|---|---|---|---|
-| **Supply from the core edges** | 15.6 mV | 15.3 mV | 1.2 mV | **32.1 mV (1.8 %)** | 179 MHz |
-| Flip-chip bumps | 2.9 mV | 4.8 mV | 1.2 mV | 8.8 mV (0.5 %) | 186 MHz |
+| **Supply from the core edges** | 16.5 mV | 15.8 mV | 1.2 mV | **33.4 mV (1.9 %)** | 186 MHz |
+| Flip-chip bumps | 3.2 mV | 3.5 mV | 1.2 mV | 7.9 mV (0.4 %) | 194 MHz |
+
+(On the final layout, after step 16. The grid of step 14 at 189 MHz: 32.1
+and 8.8 mV.)
 
 ![IR drop map](chip_8_m4_ir.svg)
 
@@ -1166,9 +1254,10 @@ The chip now has (`pnr_top.tcl`):
 Routed, this costs 3 MHz (192 to 189 MHz): with the wider grid and the
 larger die the placement changed, and the slowest path is again in the
 output stream (output FIFO to the tile iterator of the output, -0.29 ns).
-The routing has no violations, the chip has no antenna violations left
-(the antenna loop now runs up to six rounds: 132, 11, 3, 2, 0 nets), and
-DRC and LVS are clean (see [Sign-off checks](#asic-sign-off-checks)).
+The routing had no violations, no antenna violations were left (the
+antenna loop now runs up to six rounds: 132, 11, 3, 2, 0 nets), and DRC and
+LVS were clean (see [Sign-off checks](#asic-sign-off-checks)). Step 16 then
+took the chip to 197 MHz on the same grid.
 
 What this analysis does not cover:
 
@@ -1192,7 +1281,7 @@ current: the technology LEF gives, at a junction temperature of 90 C, the
 average current per um of width for each metal layer (2.8 mA/um on met1
 and met2, 6.8 on met3 and met4, 10.17 on met5) and per cut for each via
 layer (0.29 - 2.49 mA), and an RMS limit for the metals (6.1 - 22.34 mA/um).
-Everything below is at the slow-corner frequency, 189 MHz, with the
+Everything below is at the slow-corner frequency, 197 MHz (final layout), with the
 activity of the compute workload.
 
 **Power grid.** It carries direct current, so the average limits apply.
@@ -1202,23 +1291,24 @@ each to the shape it is part of (stripe, ring, rail, the metal of a via,
 the power pin of a macro; the narrowest if several hold it) or to the via at
 its nodes, for its width or number of cuts. All pieces are matched.
 
-| 189 MHz, worst piece, share of its limit | met1 | met4 | met5 | via (met1 - met2) | via4 (met4 - met5) |
+| 197 MHz, worst piece, share of its limit | met1 | met4 | met5 | via (met1 - met2) | via4 (met4 - met5) |
 |---|---|---|---|---|---|
-| Supply from the core edges | 24 % | 48 % | 13 % | 42 % | **87 %** |
-| Flip-chip bumps | 9 % | 30 % | 7 % | 11 % | 68 % |
+| Supply from the core edges | 23 % | 50 % | 14 % | 42 % | **91 %** |
+| Flip-chip bumps | 12 % | 31 % | 7 % | 13 % | 71 % |
 | Inside the PE | 4 % | 3 % | | 6 % | |
 
 Nothing is over the limit. The closest are the vias between the chip's met5
 stripes and the met4 power pins of the SRAMs at the west edge, where the
-current from the ring enters an SRAM: 4.3 mA through a via of two cuts.
+current from the ring enters an SRAM: 4.5 mA through a via of two cuts.
 The SRAMs draw their modelled power there, which charges an access on every
 clock edge (75 mW of the chip's 222 mW at 100 MHz; counted only in the
 cycles in which a port is selected, 9 mW), so the real margin is larger than
-13 %. met2 and met3 carry almost nothing: they only appear in the via stacks
+9 %. (At 189 MHz, on the layout of step 14, it was 87 %: the currents grow
+with the clock.) met2 and met3 carry almost nothing: they only appear in the via stacks
 from the rails up to met4.
 
 **Signal nets.** `em_nets.tcl` takes, for every output pin of a standard
-cell in the chip and in the 64 PEs (68 818 that switch), the capacitance of
+cell in the chip and in the 64 PEs (68 825 that switch), the capacitance of
 its net, the transition time at the pin and the simulated activity. A
 transition moves the charge Q = C V through the wires next to the driver;
 with the transition as a triangle of the pin's transition time t, a net
@@ -1230,15 +1320,15 @@ through a single via cut, and the average limits, meant for direct current,
 are held against the current of one direction without credit for the
 other.
 
-| 189 MHz, worst net | current | limit | share |
+| 197 MHz, worst net | current | limit | share |
 |---|---|---|---|
-| RMS, metal | 0.67 mA (met2) | 0.85 mA | 79 % |
-| Average of one direction, metal | 0.16 mA (met2) | 0.39 mA | 40 % |
-| Average of one direction, one via cut | 0.16 mA (met1 - met2) | 0.29 mA | 53 % |
+| RMS, metal | 0.68 mA (met1) | 0.85 mA | 79 % |
+| Average of one direction, metal | 0.16 mA (met1) | 0.39 mA | 41 % |
+| Average of one direction, one via cut | 0.16 mA (met1 - met2) | 0.29 mA | 55 % |
 
 The worst net in all three is the same: a clock net of the SRAMs
-(`clknet_2_0_0_aclk`), one `clkbuf_8` driving the clock pins of 11 SRAM
-macros, 455 fF. Nothing is over the limit. (A first version of the check
+(`clknet_2_0_0_aclk`), one `clkbuf_8` driving 11 SRAM clock pins on 7
+macros, 452 fF. Nothing is over the limit. (A first version of the check
 counted the charge of both directions as the average of one; one via came
 out at 107 %.)
 
@@ -1246,7 +1336,7 @@ Not covered:
 
 * **Temperature**: the limits are for 90 C; the slow corner is at 100 C,
   where they are lower (the lifetime falls exponentially with temperature).
-  The 13 % left at the worst via of the grid would not hold at much higher
+  The 9 % left at the worst via of the grid would not hold at much higher
   temperatures with the SRAMs' modelled current.
 * **Peak current**: no peak limit is given in the LEF.
 * **The insides of the cells and of the SRAMs**: the library's and OpenRAM's

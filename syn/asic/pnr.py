@@ -111,7 +111,12 @@ CHANNEL_Y = 5.44  # um between macro rows (2 rows)
 # buffer (0.2 ns) took the chip from 183 to 190 MHz, two (0.35 asks for two)
 # to 194 MHz, with hold still met (+0.10 ns) and the paths out of the PEs at
 # +1.8 ns; the slowest path is then elsewhere (output FIFO to serialiser).
-PE_CLK_LATE = 0.35
+# Step 16: with the control paths fixed, the paths from the skew lines into
+# the PEs of the first row and column were next (-0.17 ns), the paths out of
+# the PEs had +3.2 ns and hold into the PEs +0.24 ns (fast corner). 0.55 still
+# gave two buffers; 0.75 gives four (the PEs 0.77 ns after the registers):
+# the paths into the PEs are met, hold is +0.09 ns.
+PE_CLK_LATE = 0.75
 # Chip: the SRAM clock pins get the clock this much earlier than the registers
 # around the array (ns, slow corner). Clock tree synthesis lines them up with
 # the registers, but the read data of an SRAM comes after the falling edge,

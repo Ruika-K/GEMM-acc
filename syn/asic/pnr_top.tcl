@@ -382,7 +382,10 @@ estimate_parasitics -global_routing
 # chip had 779 nets over the limits (signoff.py, antenna).
 unset_dont_use sky130_fd_sc_hd__diode_2
 # Its own rerouting allows the overflows that global routing above allows.
-repair_antennas sky130_fd_sc_hd__diode_2 -iterations 5 -allow_congestion
+# -ratio_margin: nets within 10 % of a limit get a diode as well. Without
+# it, the repair after detailed routing went 10, 7, 8, 8 nets: rerouting the
+# repaired nets pushed others over.
+repair_antennas sky130_fd_sc_hd__diode_2 -iterations 5 -allow_congestion -ratio_margin 10
 set_dont_use sky130_fd_sc_hd__diode_2
 check_placement
 
@@ -391,7 +394,7 @@ detailed_route -output_drc [file join $out drc.rpt] -verbose 1
 # global routes): diodes once more and those routes again, as ORFS does.
 for {set i 0} {$i < 6 && [check_antennas] > 0} {incr i} {
     unset_dont_use sky130_fd_sc_hd__diode_2
-    repair_antennas sky130_fd_sc_hd__diode_2 -iterations 1 -allow_congestion
+    repair_antennas sky130_fd_sc_hd__diode_2 -iterations 1 -allow_congestion -ratio_margin 10
     set_dont_use sky130_fd_sc_hd__diode_2
     detailed_route -output_drc [file join $out drc.rpt] -verbose 1
 }

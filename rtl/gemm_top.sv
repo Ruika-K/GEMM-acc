@@ -85,7 +85,7 @@ module gemm_top #(
     // ------------------------------------------------------------------
     logic [DIM_W-1:0] dim_m, dim_k, dim_n;
     logic             bias_en;
-    logic             start, load_a, load_b, load_bias;
+    logic             start, start_out, load_a, load_b, load_bias;
     logic             run_done, load_done, load_err;
     /* verilator lint_off UNUSED */
     logic             busy;            // visible through STATUS only
@@ -124,6 +124,7 @@ module gemm_top #(
         .n_o        (dim_n),
         .bias_en_o  (bias_en),
         .start_o    (start),
+        .start_out_o(start_out),
         .load_a_o   (load_a),
         .load_b_o   (load_b),
         .load_bias_o(load_bias),
@@ -312,7 +313,7 @@ module gemm_top #(
     ) u_out (
         .clk      (aclk),
         .rst_n    (aresetn),
-        .start_i  (start),
+        .start_i  (start_out),
         .m_i      (dim_m),
         .n_i      (dim_n),
         .done_o   (run_done),

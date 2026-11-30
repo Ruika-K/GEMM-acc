@@ -61,11 +61,25 @@ module gemm_fifo #(
     end
 
     // New head: after a pop, the next stored entry, or the one being pushed
-    // now if there is none; into an empty FIFO, the one being pushed.
-    always_ff @(posedge clk) begin
-        if (pop)                    head_q <= more_q ? mem[rnext_q] : data_i;
-        else if (!valid_q && push_i) head_q <= data_i;
-    end
+    // now if there is none; into an empty FIFO, the one being pushed. The
+    // pop, which arrives late, only selects in the last multiplexer before
+    // the head (gemm_sel_reg, a module of its own): with the rest in one
+    // module, synthesis merged it into the DEPTH:1 multiplexer of the
+    // storage and left three gates after it, behind the buffer tree that
+    // takes the pop to every bit of the head. A pop needs a valid head and a
+    // push into an empty FIFO an invalid one, so the two never coincide, and
+    // the pop takes the select of the very last multiplexer (load_i).
+    logic [WIDTH-1:0] head_pop;
+    assign head_pop = more_q ? mem[rnext_q] : data_i;
+
+    gemm_sel_reg #(.W(WIDTH)) u_head (
+        .clk     (clk),
+        .load_i  (pop),
+        .load_d_i(head_pop),
+        .en_i    (!valid_q && push_i),
+        .d_i     (data_i),
+        .q_o     (head_q)
+    );
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin

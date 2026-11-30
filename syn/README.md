@@ -136,7 +136,14 @@ Needs the `sky130_sram_macros` library next to `sky130_fd_sc_hd` in the PDK
   rail reaches, met5 stripes 4 um wide, two pairs per row of PEs, and a pair
   of met4 straps in every channel (sized by `ir_drop.py`, see
   `docs/results.md`). After detailed routing, antennas are checked and
-  repaired up to six times. The
+  repaired up to six times, with diodes for nets within 10 % of a limit as
+  well (`-ratio_margin 10`).
+* Registers that a late signal loads (the tile iterators, the head of the
+  output FIFO) are instances of `rtl/gemm_reg.sv` (`gemm_sel_reg`,
+  `gemm_rem`): `run.py` synthesises module by module, so ABC cannot merge
+  the late select into the logic in front of the register. The start pulse
+  is duplicated the same way (`gemm_reg`): two registers of one module with
+  the same input would be merged. The
   timing models of the SRAMs have one corner, used for all three, and a
   maximum input transition of 0.04 ns that the flow removes from its copies
   (`sram_libs()` in `pnr.py`). `PNR_RESUME=1` (or `route`) starts again from

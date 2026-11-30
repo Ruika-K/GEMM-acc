@@ -57,6 +57,7 @@ module gemm_csr #(
 
     // Requests (one-cycle pulses, already checked, registered)
     output logic             start_o,
+    output logic             start_out_o,   // a copy of start_o, for the output stream
     output logic             load_a_o,
     output logic             load_b_o,
     output logic             load_bias_o,
@@ -180,6 +181,19 @@ module gemm_csr #(
             load_bias_o <= acc_bias;
         end
     end
+
+    // A second register for the start pulse, for the output stream on the
+    // far side of the array; start_o goes to the sequencer and its three
+    // tile iterators. As one register, the pulse crossed the chip through
+    // two buffers with 57 and 19 loads, and set the slowest paths after the
+    // output iterator. A module of its own: synthesis merges identical
+    // registers of one module.
+    gemm_reg #(.W(1)) u_start_out (
+        .clk  (clk),
+        .rst_n(rst_n),
+        .d_i  (acc_start),
+        .q_o  (start_out_o)
+    );
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin

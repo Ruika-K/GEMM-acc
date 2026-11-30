@@ -18,6 +18,7 @@ MAC_SOURCES = [RTL / "gemm_mac.sv", RTL / "gemm_mac_cs.sv", RTL / "gemm_cpa.sv"]
 ARRAY_SOURCES = MAC_SOURCES + [RTL / "gemm_pe.sv", RTL / "gemm_array.sv"]
 CORE_SOURCES = ARRAY_SOURCES + [
     RTL / "gemm_delay.sv",
+    RTL / "gemm_reg.sv",
     RTL / "gemm_fifo.sv",
     RTL / "gemm_dcnt.sv",
     RTL / "gemm_ctrl.sv",
