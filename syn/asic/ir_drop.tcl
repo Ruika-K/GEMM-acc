@@ -22,6 +22,8 @@
 #                   a voltage source file (x, y, size, voltage per line, um;
 #                   %NET% in its name stands for VPWR or VGND)
 #   IR_OUT          directory for the voltage files
+#   IR_EM           1: also write the current of every resistor of the grid,
+#                   and the grid's shapes to <IR_NAME>_shapes.txt
 # ------------------------------------------------------------------------------
 
 foreach lib $::env(IR_LIBS) { read_liberty $lib }
@@ -65,6 +67,11 @@ foreach {name source} $::env(IR_CASES) {
     foreach net {VPWR VGND} {
         puts "SECTION ir $name $net"
         set args [list -net $net -voltage_file [file join $::env(IR_OUT) ${name}_$net.csv]]
+        # Current in every resistor of the grid, for the electromigration
+        # check (em.py).
+        if {[info exists ::env(IR_EM)] && $::env(IR_EM)} {
+            lappend args -enable_em -em_outfile [file join $::env(IR_OUT) ${name}_${net}_em.csv]
+        }
         set file [string map [list %NET% $net] $source]
         if {[file exists $file]} {
             lappend args -vsrc $file
@@ -73,5 +80,83 @@ foreach {name source} $::env(IR_CASES) {
         }
         analyze_power_grid {*}$args
     }
+}
+
+# The shapes of the power grid, for the electromigration check (em.py), in
+# um: "W <net> <layer> x1 y1 x2 y2" for wires (stripes, rings, rails),
+# "V <net> <cut layer> <cuts> x1 y1 x2 y2" for vias (the box of their cuts),
+# "P <net> <layer> x1 y1 x2 y2" for the power pins of macros.
+if {[info exists ::env(IR_EM)] && $::env(IR_EM)} {
+    set block [ord::get_db_block]
+    set dbu [expr {double([$block getDbUnitsPerMicron])}]
+    set fh [open [file join $::env(IR_OUT) $::env(IR_NAME)_shapes.txt] w]
+    proc um {r dbu} {
+        return [format "%.4f %.4f %.4f %.4f" [expr {[$r xMin] / $dbu}] [expr {[$r yMin] / $dbu}] \
+            [expr {[$r xMax] / $dbu}] [expr {[$r yMax] / $dbu}]]
+    }
+    foreach net {VPWR VGND} {
+        set n [$block findNet $net]
+        foreach sw [$n getSWires] {
+            foreach b [$sw getWires] {
+                if {[$b isVia]} {
+                    set v [$b getBlockVia]
+                    if {$v eq "NULL"} { set v [$b getTechVia] }
+                    lassign [$b getViaXY] vx vy
+                    set cuts {}
+                    foreach vb [$v getBoxes] {
+                        set l [$vb getTechLayer]
+                        if {$l eq "NULL"} continue
+                        if {[$l getType] eq "CUT"} {
+                            lappend cuts $vb
+                        } else {
+                            # The via's own metal on the layers it joins
+                            # (PDNSim has resistors in it too).
+                            puts $fh [format "W %s %s %.4f %.4f %.4f %.4f" $net [$l getName] \
+                                [expr {($vx + [$vb xMin]) / $dbu}] [expr {($vy + [$vb yMin]) / $dbu}] \
+                                [expr {($vx + [$vb xMax]) / $dbu}] [expr {($vy + [$vb yMax]) / $dbu}]]
+                        }
+                    }
+                    if {[llength $cuts] == 0} continue
+                    set cl [[[lindex $cuts 0] getTechLayer] getName]
+                    set x1 1e18; set y1 1e18; set x2 -1e18; set y2 -1e18
+                    foreach c $cuts {
+                        set x1 [expr {min($x1, $vx + [$c xMin])}]; set y1 [expr {min($y1, $vy + [$c yMin])}]
+                        set x2 [expr {max($x2, $vx + [$c xMax])}]; set y2 [expr {max($y2, $vy + [$c yMax])}]
+                    }
+                    puts $fh [format "V %s %s %d %.4f %.4f %.4f %.4f" $net $cl [llength $cuts] \
+                        [expr {$x1 / $dbu}] [expr {$y1 / $dbu}] [expr {$x2 / $dbu}] [expr {$y2 / $dbu}]]
+                } else {
+                    puts $fh "W $net [[$b getTechLayer] getName] [um $b $dbu]"
+                }
+            }
+        }
+        foreach it [$n getITerms] {
+            set inst [$it getInst]
+            if {![[$inst getMaster] isBlock]} continue
+            # Pin shapes of the master to die coordinates (the placed box's
+            # lower left corner, mirrored as the orientation says).
+            lassign [$inst getLocation] ox oy
+            set mw [[$inst getMaster] getWidth]
+            set mh [[$inst getMaster] getHeight]
+            set orient [$inst getOrient]
+            foreach mp [[$it getMTerm] getMPins] {
+                foreach g [$mp getGeometry] {
+                    set l [$g getTechLayer]
+                    if {$l eq "NULL" || [$l getType] ne "ROUTING"} continue
+                    set x1 [$g xMin]; set y1 [$g yMin]; set x2 [$g xMax]; set y2 [$g yMax]
+                    switch $orient {
+                        R0    { }
+                        MX    { lassign [list [expr {$mh - $y2}] [expr {$mh - $y1}]] y1 y2 }
+                        MY    { lassign [list [expr {$mw - $x2}] [expr {$mw - $x1}]] x1 x2 }
+                        R180  { lassign [list [expr {$mw - $x2}] [expr {$mw - $x1}] [expr {$mh - $y2}] [expr {$mh - $y1}]] x1 x2 y1 y2 }
+                        default { error "pin shapes: orientation $orient of [$inst getName] not handled" }
+                    }
+                    puts $fh [format "P %s %s %.4f %.4f %.4f %.4f" $net [$l getName] [expr {($ox + $x1) / $dbu}] \
+                        [expr {($oy + $y1) / $dbu}] [expr {($ox + $x2) / $dbu}] [expr {($oy + $y2) / $dbu}]]
+                }
+            }
+        }
+    }
+    close $fh
 }
 puts "SECTION end"

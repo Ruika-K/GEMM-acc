@@ -199,7 +199,7 @@ def run_ir(j, env, log):
     with open(log, "w") as f:
         subprocess.run([openroad(), "-no_init", "-exit", str(HERE / "ir_drop.tcl")],
                        stdout=f, stderr=subprocess.STDOUT, check=True, cwd=j.out,
-                       env=dict(os.environ, PDK_ROOT=pnr.PDK_ROOT, **env))
+                       env=dict(os.environ, PDK_ROOT=pnr.PDK_ROOT, IR_EM="1", **env))
 
 
 def analyse(j):
@@ -223,7 +223,7 @@ def analyse(j):
                    IR_SDC=str(j.work / "constraints.sdc"), IR_SPEF=str(j.work / f"{j.top}.spef"),
                    IR_CLOCK_PORT="aclk", IR_PERIOD=str(clk_ns), IR_VCD=str(j.vcd),
                    IR_SCOPE="gemm_top_gls/u_netlist", IR_INST_POWER=str(j.out / "pe_power.txt"),
-                   IR_CASES=f"bumps BUMPS edge {j.out}/edge_%NET%.vsrc", IR_OUT=str(j.out)),
+                   IR_CASES=f"bumps BUMPS edge {j.out}/edge_%NET%.vsrc", IR_OUT=str(j.out), IR_NAME="chip"),
            j.out / "chip.log")
 
     # The PE that draws the most, on its own.
@@ -235,7 +235,7 @@ def analyse(j):
                    IR_SDC=str(j.mdir / "constraints.sdc"), IR_SPEF=str(j.mdir / f"{j.cell}.spef"),
                    IR_CLOCK_PORT="clk", IR_PERIOD=str(clk_ns), IR_VCD=str(j.vcd),
                    IR_SCOPE=f"gemm_top_gls/u_netlist/{pe}",
-                   IR_CASES=f"pe {j.out}/pe_%NET%.vsrc", IR_OUT=str(j.out)),
+                   IR_CASES=f"pe {j.out}/pe_%NET%.vsrc", IR_OUT=str(j.out), IR_NAME="pe"),
            j.out / "pe.log")
 
     # Timing at the lower supply of the slow corner.

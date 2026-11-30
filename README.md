@@ -51,6 +51,11 @@ OpenROAD):
   power grid lost **0.38 V** on the way to the middle of the die. A power
   ring and wider, twice as many met5 stripes bring it to **32 mV (1.8 %)**
   at 189 MHz, for 2 % of die area.
+* Electromigration: the current in every piece of the power grid (from the
+  IR drop analysis) and an estimate for every signal net (capacitance,
+  transition time, simulated activity) against the process limits per um of
+  wire and per via cut. Nothing over the limit; the closest is a via between
+  the grid and an SRAM, at 87 %.
 * The two steps that got it there from 89 MHz, both found by following the
   critical path. First the accumulator: it saves a carry every few bits
   instead of propagating it through 32 (`ACC_SEG`, 121 MHz). Then the

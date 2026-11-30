@@ -248,6 +248,23 @@ scaled from the 100 MHz of the simulation to the slow-corner frequency, and
 `ir_results.csv`, reports in `syn/build/asic/chip_8_m4/pnr/ir_drop/`, a map
 of the drop in `docs/chip_8_m4_ir.svg`.
 
+### Electromigration
+
+```bash
+python3 syn/asic/em.py chip_8_m4            # after ir_drop.py; --parse skips em_nets.tcl
+```
+
+The power grid: `ir_drop.tcl` also writes the current in every resistor of
+PDNSim's network and the grid's shapes (wires, the metal and cuts of vias,
+the power pins of macros); `em.py` matches each resistor to its shape for
+the width or the number of cuts and holds the current against the average
+limits of the technology LEF (`DCCURRENTDENSITY AVERAGE`, 90 C). Signal
+nets: `em_nets.tcl` (OpenSTA, read as `power.tcl` reads the chip) writes the
+capacitance, transition time and activity of every net driven by a standard
+cell; `em.py` estimates the RMS and average current and holds them against
+the limits of the narrowest layer and a single via cut the net uses (layers
+from the DEF files of the chip and the PE). Results in `em_results.csv`.
+
 ### Hierarchical flow
 
 For the 16 x 16 arrays the full flow runs hierarchically: the PE is placed,

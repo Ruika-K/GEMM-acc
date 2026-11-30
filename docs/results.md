@@ -10,6 +10,7 @@ is the main target, and an FPGA implementation used as a prototype.
 | ASIC, sky130, place and route of the complete chip | done: 8 x 8 array, SRAM macros, clock gating, 9.9 mm2, 189 MHz at the slow corner |
 | ASIC, sky130, sign-off checks (DRC, LVS, antenna) | done for the PE macro and the chip: all clean |
 | ASIC, sky130, static IR drop of the chip | done: 32 mV worst (1.8 %) with the supply from the core edges, after a power ring and wider met5 stripes (383 mV before) |
+| ASIC, sky130, electromigration of the chip | done: power grid and signal nets within the process limits, the closest at 87 % (a via between the grid and an SRAM) |
 | ASIC, sky130, power of the chip from simulated activity | done: 31 - 44 pJ per multiply-accumulate; idle 12 mW at 100 MHz with clock gating (119 mW without) |
 | FPGA, Lattice ECP5 (Yosys + nextpnr) | done |
 | FPGA, Xilinx Zynq-7000 (Vivado) | done |
@@ -842,7 +843,7 @@ edge, and the registers inside see the clock 2 - 3 ns later.
   seven of its 32 carry inputs can be non-zero.
 * Booth recoding of the multiplier, which would halve the number of partial
   product rows.
-* The rest of sign-off: dynamic IR drop and electromigration, metal fill,
+* The rest of sign-off: dynamic IR drop, metal fill,
   Magic's DRC on the whole chip, and the checks for the hierarchical arrays
   (their flow has the same changes, but was not run again). See
   [Sign-off checks](#asic-sign-off-checks) and [IR drop](#asic-ir-drop).
@@ -1058,8 +1059,8 @@ tests, registers starting at 0 and at 1).
 
 Not covered yet:
 
-* dynamic IR drop and electromigration (static IR drop: see
-  [IR drop](#asic-ir-drop));
+* dynamic IR drop (static IR drop and electromigration: see
+  [IR drop](#asic-ir-drop) and [Electromigration](#asic-electromigration));
 * metal fill and density rules, which the foundry needs before
   manufacturing;
 * Magic's DRC on the whole chip, as a second opinion (it ran on the PE);
@@ -1174,13 +1175,83 @@ What this analysis does not cover:
 * **Dynamic IR drop**: the current within a cycle, which peaks at the clock
   edge, against the decoupling capacitance of the decap cells and the
   package. It is larger than the static drop.
-* **Electromigration**: the current density in each piece of the grid.
-  PDNSim can report the currents (`-enable_em`); they are not checked
-  against the process limits yet.
 * **Timing at each cell's own voltage**: the column above gives every cell
   the worst drop.
 * **The SRAMs' own grid**: they are taken as current drawn at their power
   pins.
+
+# ASIC: electromigration
+
+Flow: `syn/asic/em.py chip_8_m4` (after `ir_drop.py`). Numbers in
+`syn/asic/em_results.csv`, reports in `syn/build/asic/chip_8_m4/pnr/ir_drop/`.
+
+A steady current pushes the metal atoms along with the electrons. Where the
+current density is high, a wire thins out over the years until it breaks,
+or the metal piles up until it touches a neighbour. The process limits the
+current: the technology LEF gives, at a junction temperature of 90 C, the
+average current per um of width for each metal layer (2.8 mA/um on met1
+and met2, 6.8 on met3 and met4, 10.17 on met5) and per cut for each via
+layer (0.29 - 2.49 mA), and an RMS limit for the metals (6.1 - 22.34 mA/um).
+Everything below is at the slow-corner frequency, 189 MHz, with the
+activity of the compute workload.
+
+**Power grid.** It carries direct current, so the average limits apply.
+PDNSim writes the current in every resistor of its network (`-enable_em`,
+`ir_drop.tcl`): 400 000 pieces of wire and vias per net. `em.py` matches
+each to the shape it is part of (stripe, ring, rail, the metal of a via,
+the power pin of a macro; the narrowest if several hold it) or to the via at
+its nodes, for its width or number of cuts. All pieces are matched.
+
+| 189 MHz, worst piece, share of its limit | met1 | met4 | met5 | via (met1 - met2) | via4 (met4 - met5) |
+|---|---|---|---|---|---|
+| Supply from the core edges | 24 % | 48 % | 13 % | 42 % | **87 %** |
+| Flip-chip bumps | 9 % | 30 % | 7 % | 11 % | 68 % |
+| Inside the PE | 4 % | 3 % | | 6 % | |
+
+Nothing is over the limit. The closest are the vias between the chip's met5
+stripes and the met4 power pins of the SRAMs at the west edge, where the
+current from the ring enters an SRAM: 4.3 mA through a via of two cuts.
+The SRAMs draw their modelled power there, which charges an access on every
+clock edge (75 mW of the chip's 222 mW at 100 MHz; counted only in the
+cycles in which a port is selected, 9 mW), so the real margin is larger than
+13 %. met2 and met3 carry almost nothing: they only appear in the via stacks
+from the rails up to met4.
+
+**Signal nets.** `em_nets.tcl` takes, for every output pin of a standard
+cell in the chip and in the 64 PEs (68 818 that switch), the capacitance of
+its net, the transition time at the pin and the simulated activity. A
+transition moves the charge Q = C V through the wires next to the driver;
+with the transition as a triangle of the pin's transition time t, a net
+that switches D times a second carries 2 Q sqrt(D / 3 t) RMS, and on average
+Q D / 2 in each direction. The check is pessimistic: the whole current goes
+through the narrowest wire the net uses anywhere (the routed layers from
+the DEF, at their default widths; the clock rules only widen the spacing),
+through a single via cut, and the average limits, meant for direct current,
+are held against the current of one direction without credit for the
+other.
+
+| 189 MHz, worst net | current | limit | share |
+|---|---|---|---|
+| RMS, metal | 0.67 mA (met2) | 0.85 mA | 79 % |
+| Average of one direction, metal | 0.16 mA (met2) | 0.39 mA | 40 % |
+| Average of one direction, one via cut | 0.16 mA (met1 - met2) | 0.29 mA | 53 % |
+
+The worst net in all three is the same: a clock net of the SRAMs
+(`clknet_2_0_0_aclk`), one `clkbuf_8` driving the clock pins of 11 SRAM
+macros, 455 fF. Nothing is over the limit. (A first version of the check
+counted the charge of both directions as the average of one; one via came
+out at 107 %.)
+
+Not covered:
+
+* **Temperature**: the limits are for 90 C; the slow corner is at 100 C,
+  where they are lower (the lifetime falls exponentially with temperature).
+  The 13 % left at the worst via of the grid would not hold at much higher
+  temperatures with the SRAMs' modelled current.
+* **Peak current**: no peak limit is given in the LEF.
+* **The insides of the cells and of the SRAMs**: the library's and OpenRAM's
+  business.
+* **Self-heating** of the wires by the RMS current, beyond the RMS limit.
 
 # FPGA prototype: Xilinx Zynq-7000 (Vivado)
 
