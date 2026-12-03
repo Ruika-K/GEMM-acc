@@ -17,11 +17,18 @@
 // Only control registers are reset. Datapath registers (a, b, product,
 // accumulator) are initialised by the protocol: every tile starts with a
 // shift phase that overwrites the accumulators.
+//
+// The PE is the forwarding registers and the control alignment; the multiply-
+// accumulate datapath itself is gemm_mac, or gemm_mac_cs with MUL_CS = 1.
 // -----------------------------------------------------------------------------
 module gemm_pe #(
     parameter int DATA_W  = 8,   // operand width (signed)
     parameter int ACC_W   = 32,  // accumulator width (signed)
-    parameter int PE_PIPE = 1    // 1: register between multiplier and adder
+    parameter int PE_PIPE = 1,   // 1: register between multiplier and adder
+    parameter int ACC_SEG = 0,   // accumulator carry segments, see gemm_mac
+    parameter int MUL_CS  = 0,   // 1: multiplier without a final adder, see gemm_mac_cs
+    localparam int NSEG    = (ACC_SEG != 0) ? (ACC_W + ACC_SEG - 1) / ACC_SEG : 1,
+    localparam int CHAIN_W = ACC_W + NSEG - 1
 ) (
     input  logic                     clk,
     input  logic                     rst_n,      // synchronous, active low
@@ -40,12 +47,10 @@ module gemm_pe #(
     input  logic                     shift_i,
     output logic                     shift_o,
 
-    // Accumulator chain, south -> north
-    input  logic signed [ACC_W-1:0]  c_i,
-    output logic signed [ACC_W-1:0]  c_o
+    // Shift chain, south -> north: drains results and preloads D
+    input  logic [CHAIN_W-1:0]       c_i,
+    output logic [CHAIN_W-1:0]       c_o
 );
-
-    localparam int PROD_W = 2 * DATA_W;
 
     // ------------------------------------------------------------------
     // Operand forwarding
@@ -66,55 +71,58 @@ module gemm_pe #(
     end
 
     // ------------------------------------------------------------------
-    // Multiply
+    // Control for the accumulate stage
     // ------------------------------------------------------------------
-    logic signed [PROD_W-1:0] a_ext, b_ext, prod;
-
-    assign a_ext = {{DATA_W{a_i[DATA_W-1]}}, a_i};
-    assign b_ext = {{DATA_W{b_i[DATA_W-1]}}, b_i};
-    assign prod  = a_ext * b_ext;
-
-    logic                     mac_valid;
-    logic signed [PROD_W-1:0] mac_prod;
-    logic                     acc_shift;
+    // With the product register the accumulator works one cycle behind the
+    // operands, so its controls are the forwarded (registered) ones.
+    logic mac_valid;
+    logic acc_shift;
 
     generate
         if (PE_PIPE != 0) begin : g_pipe
-            logic                     prod_valid_q;
-            logic signed [PROD_W-1:0] prod_q;
-
-            always_ff @(posedge clk) begin
-                prod_q <= prod;
-            end
-
-            always_ff @(posedge clk) begin
-                if (!rst_n) prod_valid_q <= 1'b0;
-                else        prod_valid_q <= a_valid_i;
-            end
-
-            assign mac_valid = prod_valid_q;
-            assign mac_prod  = prod_q;
+            assign mac_valid = a_valid_o;
             assign acc_shift = shift_o;
         end else begin : g_nopipe
             assign mac_valid = a_valid_i;
-            assign mac_prod  = prod;
             assign acc_shift = shift_i;
         end
     endgenerate
 
     // ------------------------------------------------------------------
-    // Accumulate / shift
+    // Multiply-accumulate
     // ------------------------------------------------------------------
-    logic signed [ACC_W-1:0] acc_q;
-
-    always_ff @(posedge clk) begin
-        if (acc_shift) begin
-            acc_q <= c_i;
-        end else if (mac_valid) begin
-            acc_q <= acc_q + {{(ACC_W - PROD_W){mac_prod[PROD_W-1]}}, mac_prod};
+    generate
+        if (MUL_CS != 0) begin : g_mul_cs
+            gemm_mac_cs #(
+                .DATA_W (DATA_W),
+                .ACC_W  (ACC_W),
+                .PE_PIPE(PE_PIPE),
+                .ACC_SEG(ACC_SEG)
+            ) u_mac (
+                .clk        (clk),
+                .a_i        (a_i),
+                .b_i        (b_i),
+                .mac_valid_i(mac_valid),
+                .acc_shift_i(acc_shift),
+                .c_i        (c_i),
+                .c_o        (c_o)
+            );
+        end else begin : g_mul
+            gemm_mac #(
+                .DATA_W (DATA_W),
+                .ACC_W  (ACC_W),
+                .PE_PIPE(PE_PIPE),
+                .ACC_SEG(ACC_SEG)
+            ) u_mac (
+                .clk        (clk),
+                .a_i        (a_i),
+                .b_i        (b_i),
+                .mac_valid_i(mac_valid),
+                .acc_shift_i(acc_shift),
+                .c_i        (c_i),
+                .c_o        (c_o)
+            );
         end
-    end
-
-    assign c_o = acc_q;
+    endgenerate
 
 endmodule

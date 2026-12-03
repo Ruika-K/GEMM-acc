@@ -12,9 +12,9 @@ import random
 import cocotb
 import numpy as np
 from cocotb.clock import Clock
-from cocotb.triggers import ReadOnly, RisingEdge
+from cocotb.triggers import ReadOnly, RisingEdge, Timer
 
-from util import pack, random_matrix, to_signed
+from util import cpa_latency, pack, random_matrix, to_signed
 
 
 class ArrayParams:
@@ -24,6 +24,7 @@ class ArrayParams:
         self.rows = int(dut.ROWS.value)
         self.cols = int(dut.COLS.value)
         self.pipe = int(dut.PE_PIPE.value)
+        self.lat = cpa_latency(dut)   # results leave this many cycles later
 
 
 class Schedule:
@@ -48,7 +49,7 @@ class Schedule:
             for j in range(p.cols):
                 # Column j shifts j cycles later, plus the PE pipeline stage.
                 self.c[(ts + s + j + p.pipe, j)] = int(d[r, j])
-        self.length = max(self.length, ts + slots[-1] + p.cols + p.pipe + 1)
+        self.length = max(self.length, ts + slots[-1] + p.cols + p.pipe + p.lat + 1)
         return slots[-1] + 1  # number of slots consumed
 
     def add_compute(self, t0, a, b, slots=None):
@@ -104,6 +105,8 @@ async def play(dut, p, sched, rng):
         dut.c_i.value = pack(c_vals, p.acc_w)
         dut.shift_i.value = 1 if cyc in sched.shift else 0
 
+        if SETTLE_PS:
+            await Timer(SETTLE_PS, "ps")
         await ReadOnly()
         c_valid = int(dut.c_valid_o.value)
         if c_valid:
@@ -185,6 +188,9 @@ def make_tiles(p, rng, k_list, mode="random", zero_d=False):
 
 
 SEED = int(os.environ.get("TB_SEED", "1"))
+# Gate-level runs delay the inputs after the clock edge (see syn/asic/gls.py);
+# outputs that depend combinationally on an input are sampled after that delay.
+SETTLE_PS = int(os.environ.get("TB_SETTLE_PS", "0"))
 
 
 @cocotb.test()
