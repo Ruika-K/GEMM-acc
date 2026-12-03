@@ -640,7 +640,7 @@ an 8 x 8 array, `MUL_CS = 1`, `ACC_SEG = 4`, default memory sizes.
 | Added for sign-off | 1080 antenna diodes, 1295 well taps, 559 metal patches |
 | Power grid | a ring around the core, met5 stripes 4 um wide (two pairs per row of PEs), met4 straps in the channels; static IR drop 33 mV worst with the supply from the core edges (see [IR drop](#asic-ir-drop)) |
 | Run time | 30 minutes, plus 2 for the PE macro |
-| Gate-level simulation | the routed netlist with the SRAM models passes all 15 top-level tests, with every register starting at 0 and again at 1; cycle counts equal to the RTL (run again on the layout after the sign-off changes) |
+| Gate-level simulation | the routed netlist with the SRAM models passes all 15 top-level tests, with every register starting at 0 and again at 1; cycle counts equal to the RTL (run again on the final layout of step 17, with the SRAM clock tree) |
 
 **Routed, the chip runs at 197 MHz at the slow corner, as fast as the array
 alone** (197 - 199 MHz; the PE macro's own paths, 199 MHz, are 0.05 ns
@@ -1213,8 +1213,8 @@ The first runs found these, in the order they were fixed:
 The checks cost 2 MHz (194 to 192 MHz): the diodes and the extra taps take
 room in the placement and move cells on the critical path. (The power grid
 rebuilt afterwards for IR drop cost 3 more, see [IR drop](#asic-ir-drop).)
-The final routed netlist passes the gate-level simulation as before (15
-tests, registers starting at 0 and at 1).
+The final routed netlist (the layout of step 17) passes the gate-level
+simulation as before (15 tests, registers starting at 0 and at 1).
 
 Not covered yet:
 
