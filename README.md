@@ -32,7 +32,9 @@ OpenROAD):
   fast as the array alone, no routing violations, gate-level simulation of
   the routed netlist with the SRAM models. The PEs get a clock tree built by hand, an H-tree over the
   grid: 0.008 ns of skew between neighbouring PEs, where the tool's tree had
-  0.55 ns. The SRAMs' own timing comes from models that cannot be trusted,
+  0.55 ns. The SRAMs get one as well, over their 32 clock pins at opposite
+  corners of 16 macros: 0.15 ns between them, where the tool's tree had
+  0.62 ns, and the paths through the SRAMs are met. The SRAMs' own timing comes from models that cannot be trusted,
   so the paths through them are reported apart. The last 4 %, from 189 MHz,
   came from making the late handshake signals choose only in the last gate
   before a register (ABC, synthesising module by module, cannot move logic
@@ -46,11 +48,10 @@ OpenROAD):
   accelerator is idle: **idle power from 119 to 12 mW** at 100 MHz, with the
   clock tree rebuilt around the gate.
 * Sign-off checks with the foundry's rules (Magic, Netgen, KLayout): the PE
-  macro is clean in DRC, LVS and antenna; the chip is clean in DRC and LVS
-  (21 830 devices, 26 385 nets), with 1 antenna net left. Getting there took
-  patches for metal pieces the router left below the minimum area, a well
-  tap for every n-well in the narrow channels between the PEs, and 1006
-  antenna diodes.
+  macro and the chip are clean in DRC, LVS (the chip: 21 972 devices,
+  26 445 nets) and antenna. Getting there took patches for metal pieces the
+  router left below the minimum area, a well tap for every n-well in the
+  narrow channels between the PEs, and 1080 antenna diodes.
 * Static IR drop (OpenROAD's PDNSim, with the currents of the simulated
   workload): fed from the edges of the core, as from a pad ring, the first
   power grid lost **0.38 V** on the way to the middle of the die. A power
@@ -60,7 +61,7 @@ OpenROAD):
   IR drop analysis) and an estimate for every signal net (capacitance,
   transition time, simulated activity) against the process limits per um of
   wire and per via cut. Nothing over the limit; the closest is a via between
-  the grid and an SRAM, at 91 %.
+  the grid and an SRAM, at 92 %.
 * The two steps that got it there from 89 MHz, both found by following the
   critical path. First the accumulator: it saves a carry every few bits
   instead of propagating it through 32 (`ACC_SEG`, 121 MHz). Then the

@@ -1,3 +1,3 @@
 job,workload,clk_mhz,window_ns,macs,run_cycles,total_mw,total_low_mw,pe_array_mw,sram_model_mw,sram_low_mw,clock_tree_mw,other_mw,sequential_mw,combinational_mw,clock_mw,default_activity_mw,pj_per_mac,pj_per_mac_low,tops_per_w,tops_per_w_low
-chip_8_m4,compute,100,14800,73728,1474,221.8,155.5,85.4,75.1,8.8,22.0,39.4,65.5,37.3,43.9,135.1,44.5,31.2,0.045,0.064
-chip_8_m4,idle,100,10000,0,0,87.3,12.2,0.0,75.1,0.0,7.4,4.8,4.8,0.0,7.5,135.1,,,,
+chip_8_m4,compute,100,14800,73728,1474,222.8,156.5,85.4,75.1,8.8,21.3,41.0,65.5,37.3,44.9,136.1,44.7,31.4,0.045,0.064
+chip_8_m4,idle,100,10000,0,0,88.3,13.2,0.0,75.1,0.0,6.7,6.5,4.8,0.0,8.5,136.1,,,,

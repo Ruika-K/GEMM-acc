@@ -93,7 +93,10 @@ def widths(path=TECH_LEF):
 
 def net_layers(def_path):
     """Per net of a DEF's NETS section (backslashes taken out of the name):
-    the routing layers and the cut layers of the vias it uses."""
+    the routing layers and the cut layers of the vias it uses, the widths of
+    its non-default rule, if it has one ({layer: um}), and its TAPER pieces
+    ([(layer, x, y)], um): in a net with a non-default rule, the pieces at
+    pins that keep the default width."""
     text = open(def_path).read()
     dbu = int(re.search(r"UNITS DISTANCE MICRONS (\d+)", text).group(1))
     _, vias = min_area.lef_rules(TECH_LEF)
@@ -103,17 +106,27 @@ def net_layers(def_path):
         cuts = [l for l in layers if l.startswith("via") or l == "mcon"]
         if cuts:
             cut_of[name] = cuts[0]
+    ndr = min_area.ndr_widths(text, dbu)
     out = {}
     sec = re.search(r"^NETS \d+ ;(.*?)^END NETS", text, flags=re.M | re.S).group(1)
     for m in re.finditer(r"^\s*- (\S+)(.*?);\s*$", sec, flags=re.M | re.S):
-        metals, cuts = set(), set()
+        metals, cuts, tapers = set(), set(), []
         toks = m.group(2).split()
         for i, tok in enumerate(toks):
             if tok in ("ROUTED", "NEW", "FIXED", "COVER") and i + 1 < len(toks):
-                metals.add(toks[i + 1])
+                if toks[i + 2:i + 3] == ["TAPER"] and toks[i + 3:i + 4] == ["("]:
+                    tapers.append((toks[i + 1], int(toks[i + 4]) / dbu, int(toks[i + 5]) / dbu))
+                else:
+                    metals.add(toks[i + 1])
             elif tok in cut_of:
                 cuts.add(cut_of[tok])
-        out[m.group(1).replace("\\", "")] = (metals, cuts)
+        r = re.search(r"\+ NONDEFAULTRULE (\S+)", m.group(2))
+        wide = ndr.get(r.group(1), {}) if r else {}
+        if not wide:
+            # Without a rule of its own every piece has the default width.
+            metals |= {l for l, _, _ in tapers}
+            tapers = []
+        out[m.group(1).replace("\\", "")] = (metals, cuts, wide, tapers)
     return out
 
 
@@ -121,8 +134,12 @@ def signal(j, scale):
     """Signal nets against the limits; returns rows of em_results.csv."""
     nets_file = j.out / "em_nets.txt"
     dc, ac, wid = limits(), limits(kind="ACCURRENTDENSITY RMS"), widths()
+    top_text = (j.work / f"{j.top}.def").read_text()
     top = net_layers(j.work / f"{j.top}.def")
     pe = net_layers(j.mdir / f"{j.cell}.def")
+    s = int(re.search(r"UNITS DISTANCE MICRONS (\d+)", top_text).group(1))
+    where = {i.replace("\\", ""): (int(x) / s, int(y) / s) for i, x, y in
+             re.findall(r"^\s*- (\S+) \S+ \+ (?:PLACED|FIXED) \( (\d+) (\d+) \)", top_text, flags=re.M)}
     pe_re = re.compile(r"^(u_core/u_array/g_row\[\d+\]\.g_col\[\d+\]\.u_pe)/(.*)$")
     worst = {}
     over = defaultdict(int)
@@ -143,12 +160,26 @@ def signal(j, scale):
         if layers is None:
             unmatched += 1
             continue
-        metals, cuts = layers
+        metals, cuts, wide, tapers = layers
+        # TAPER pieces (default width) next to the driver carry the whole
+        # current; those at the far pins only the current into that pin.
+        drv = where.get(pin.rsplit("/", 1)[0]) if not m else None
+        metals = set(metals)
+        for l, x, y in tapers:
+            if drv is None or abs(x - drv[0]) + abs(y - drv[1]) < 20.0:
+                metals.add(l + "@taper")
         checks = []
         for l in metals:
+            if l.endswith("@taper"):
+                l = l[:-len("@taper")]
+                if l in ac and l in wid:
+                    checks.append(("metal_rms", l, i_rms, ac[l] * wid[l]))
+                    checks.append(("metal_avg", l, i_avg, dc[l] * wid[l]))
+                continue
             if l in ac and l in wid:
-                checks.append(("metal_rms", l, i_rms, ac[l] * wid[l]))
-                checks.append(("metal_avg", l, i_avg, dc[l] * wid[l]))
+                w = wide.get(l, wid[l])
+                checks.append(("metal_rms", l, i_rms, ac[l] * w))
+                checks.append(("metal_avg", l, i_avg, dc[l] * w))
         for l in cuts:
             if l in dc:
                 checks.append(("via_avg", l, i_avg, dc[l]))

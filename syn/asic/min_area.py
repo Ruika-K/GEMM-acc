@@ -138,14 +138,31 @@ def def_vias(text, dbu):
     return vias
 
 
+def ndr_widths(text, dbu):
+    """Wire widths (um) per layer of the DEF's non-default rules: {rule: {layer: width}}."""
+    out = {}
+    sec = re.search(r"^NONDEFAULTRULES \d+ ;(.*?)^END NONDEFAULTRULES", text, flags=re.M | re.S)
+    if sec:
+        for m in re.finditer(r"^\s*- (\S+)(.*?);\s*$", sec.group(1), flags=re.M | re.S):
+            out[m.group(1)] = {l: int(w) / dbu for l, w in re.findall(r"\+ LAYER (\S+) WIDTH (\d+)", m.group(2))}
+    return out
+
+
 def route_shapes(text, section, layers, vias, dbu, want):
-    """Rectangles (um) per (net, layer) of the routing in a DEF section."""
+    """Rectangles (um) per (net, layer) of the routing in a DEF section. Nets
+    with a non-default rule have its widths."""
     shapes = defaultdict(list)
+    ndr = ndr_widths(text, dbu)
     sec = re.search(rf"^{section} \d+ ;(.*?)^END {section}", text, flags=re.M | re.S)
     if not sec:
         return shapes
     for m in re.finditer(r"^\s*- (\S+)(.*?);\s*$", sec.group(1), flags=re.M | re.S):
         net, body = m.group(1), m.group(2)
+        r = re.search(r"\+ NONDEFAULTRULE (\S+)", body)
+        wide = ndr.get(r.group(1), {}) if r else {}
+
+        def width_of(layer):
+            return wide.get(layer, layers.get(layer, {}).get("width", 0.0))
         for part in re.split(r"\+ (?:ROUTED|FIXED|COVER|NOSHIELD)|\bNEW\b", body)[1:]:
             toks = re.findall(r"\(|\)|[^\s()]+", part)
             if not toks:
@@ -156,7 +173,7 @@ def route_shapes(text, section, layers, vias, dbu, want):
                 width = int(toks[i]) / dbu          # SPECIALNETS: width after the layer
                 i += 1
             if width is None:
-                width = layers.get(layer, {}).get("width", 0.0)
+                width = width_of(layer)
             pts = []
             last = None
             while i < len(toks):
@@ -195,7 +212,7 @@ def route_shapes(text, section, layers, vias, dbu, want):
                     other = [vl for vl in vias[t] if vl in layers and vl != layer]
                     if other:
                         layer = other[0]
-                        width = layers[layer]["width"]
+                        width = width_of(layer)
                     i += 1
                 else:
                     i += 1

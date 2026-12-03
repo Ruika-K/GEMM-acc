@@ -12,6 +12,10 @@
 # array, or none are left. If they are earlier than that (with the clock gate
 # the synthesis builds the SRAM tree on its own), buffers are added at the
 # root of the SRAM tree instead (ctree_pad, clock_gate.tcl).
+#
+# Since step 17 the SRAM tree is built by hand (sram_clock_tree.tcl) and has
+# no delay buffers of the synthesis; only the second case applies: buffers
+# in front of the tree's driver at the clock port, if the tree is early.
 # ------------------------------------------------------------------------------
 
 proc sram_clock_median {} {

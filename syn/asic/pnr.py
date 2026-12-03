@@ -123,7 +123,11 @@ PE_CLK_LATE = 0.75
 # so the paths out of it have half a cycle and the paths into it a whole one.
 # With the SRAMs lined up, the paths out had -0.25 / +0.08 / +0.02 ns of slack
 # (A / B / bias) and the paths in +0.86 / +0.41 / +0.74 ns.
-SRAM_CLK_EARLY = 0.35
+# Step 17: with the SRAM tree built by hand (sram_clock_tree.tcl) the pins
+# are within 0.2 ns of each other, but the tree cannot be made faster than
+# about 0.1 ns before the registers; 0.15 is what it reaches (paths out of the
+# SRAMs +0.06 ns, into them +0.46 ns).
+SRAM_CLK_EARLY = 0.15
 
 FIELDS = ["job", "top", "placement", "routing", "util_target", "die_um2", "cell_um2", "util_pct", "period_ns",
           "fmax_tt_mhz", "fmax_ss_mhz", "fmax_ff_mhz", "crit_path_bufs", "buf_chain", "hold_slack_ns",

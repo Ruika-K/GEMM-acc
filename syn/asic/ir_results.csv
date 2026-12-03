@@ -1,5 +1,5 @@
 job,case,sources,clk_mhz,power_mw,vpwr_worst_mv,vpwr_avg_mv,vgnd_worst_mv,vgnd_avg_mv,pe_internal_mv,total_worst_mv,fmax_ss_mhz,fmax_ss_low_mhz,fmax_ss_ir_mhz
-chip_8_m4,bumps,"flip-chip bumps, 140 um pitch, every third",100,222.0,1.64,0.18,1.77,0.14,0.61,4.02,197,130,
-chip_8_m4,bumps,"flip-chip bumps, 140 um pitch, every third",197,436.8,3.23,0.36,3.48,0.29,1.20,7.91,197,130,194.2
-chip_8_m4,edge,core edges: met5 stripe ends and power ring,100,222.0,8.36,2.37,8.01,2.37,0.61,16.98,197,130,
-chip_8_m4,edge,core edges: met5 stripe ends and power ring,197,436.8,16.45,4.66,15.76,4.66,1.20,33.42,197,130,185.7
+chip_8_m4,bumps,"flip-chip bumps, 140 um pitch, every third",100,223.0,1.64,0.19,2.36,0.15,0.61,4.61,197,130,
+chip_8_m4,bumps,"flip-chip bumps, 140 um pitch, every third",197,439.0,3.23,0.37,4.65,0.29,1.20,9.08,197,130,193.8
+chip_8_m4,edge,core edges: met5 stripe ends and power ring,100,223.0,8.35,2.38,7.99,2.38,0.61,16.95,197,130,
+chip_8_m4,edge,core edges: met5 stripe ends and power ring,197,439.0,16.44,4.69,15.73,4.69,1.20,33.37,197,130,185.7

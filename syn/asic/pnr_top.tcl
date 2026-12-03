@@ -311,7 +311,7 @@ stage "clock tree"
 # The PEs get an H-tree built by hand (pe_clock_tree.tcl): left to clock tree
 # synthesis, which builds one tree for all macros, the PEs came out in groups
 # with 0.3 - 0.5 ns between neighbours. The synthesis builds the trees of the
-# registers and of the SRAMs; the PE tree is then driven from the clock port
+# registers; the PE tree is then driven from the clock port
 # and delayed until the flip-flops inside the PEs get the clock PNR_PE_CLK_LATE
 # after the registers around the array, at the slow corner. The clock tree
 # inside a PE is taken from its timing model.
@@ -323,6 +323,11 @@ if {![regexp {timing_type : max_clock_tree_path;\s*cell_rise\(scalar\) \{\s*valu
 }
 close $fh
 pe_htree_build $mcell $rows
+# The SRAMs get a tree built by hand as well (sram_clock_tree.tcl): clock tree
+# synthesis gave their 32 clock pins leaf nets 1.5 mm long and a spread of
+# 0.48 ns (0.62 ns routed).
+source [file join [file dirname [info script]] sram_clock_tree.tcl]
+sram_ctree_build
 # The clock gate of the datapath (CLOCK_GATING), if there is one, is taken out
 # of the synthesis as well and connected afterwards (clock_gate.tcl); the net
 # behind it becomes a clock root of its own.
@@ -342,9 +347,10 @@ detailed_placement
 estimate_parasitics -placement
 if {[cg_find] ne ""} { cg_connect }
 pe_htree_connect $mcell $pe_internal $::env(PNR_PE_CLK_LATE)
+sram_ctree_connect
 # The SRAMs get the clock PNR_SRAM_CLK_EARLY before the registers around the
-# array (sram_clock.tcl): their read data has half a cycle, their inputs a
-# whole one.
+# array (sram_clock.tcl, delay at the root of their tree): their read data
+# has half a cycle, their inputs a whole one.
 source [file join [file dirname [info script]] sram_clock.tcl]
 sram_clock_early $::env(PNR_SRAM_CLK_EARLY)
 detailed_placement
@@ -365,7 +371,14 @@ stage "routing"
 # ------------------------------------------------------------------------------
 if {$resume ne "route"} { write_db [file join $out ${top}_placed.odb] }
 set_propagated_clock [all_clocks]
-set_routing_layers -signal met1-met5 -clock met3-met5
+# Clock nets on met2 - met5 (met3 - met5 until step 16): with the SRAM tree
+# built by hand, global routing turned off the wider clock spacing of four
+# nets to make room, detailed routing left 127 - 165 nets over the antenna
+# limits, and the repair after it stopped twice in the global router (GRT-0183,
+# heap underflow during 3D maze routing: no way left for a clock net).
+set_routing_layers -signal met1-met5 -clock met2-met5
+source [file join [file dirname [info script]] sram_clock_tree.tcl]
+sram_ctree_ndr
 # Power pins of the cells added since the power grid was built (clock tree
 # buffers and loads, timing repair): only the netlist records them, the rails
 # connect them in the layout; LVS needs them in the netlist.
@@ -382,19 +395,20 @@ estimate_parasitics -global_routing
 # chip had 779 nets over the limits (signoff.py, antenna).
 unset_dont_use sky130_fd_sc_hd__diode_2
 # Its own rerouting allows the overflows that global routing above allows.
-# -ratio_margin: nets within 10 % of a limit get a diode as well. Without
+# -ratio_margin: nets within 30 % of a limit get a diode as well. Without
 # it, the repair after detailed routing went 10, 7, 8, 8 nets: rerouting the
 # repaired nets pushed others over.
-repair_antennas sky130_fd_sc_hd__diode_2 -iterations 5 -allow_congestion -ratio_margin 10
+repair_antennas sky130_fd_sc_hd__diode_2 -iterations 5 -allow_congestion -ratio_margin 30
 set_dont_use sky130_fd_sc_hd__diode_2
 check_placement
 
 detailed_route -output_drc [file join $out drc.rpt] -verbose 1
 # Antennas left once the wires are exact (the repair above worked on the
 # global routes): diodes once more and those routes again, as ORFS does.
+# Only the nets over a limit here (no margin): fewer diodes at once.
 for {set i 0} {$i < 6 && [check_antennas] > 0} {incr i} {
     unset_dont_use sky130_fd_sc_hd__diode_2
-    repair_antennas sky130_fd_sc_hd__diode_2 -iterations 1 -allow_congestion -ratio_margin 10
+    repair_antennas sky130_fd_sc_hd__diode_2 -iterations 1 -allow_congestion
     set_dont_use sky130_fd_sc_hd__diode_2
     detailed_route -output_drc [file join $out drc.rpt] -verbose 1
 }

@@ -154,10 +154,17 @@ Needs the `sky130_sram_macros` library next to `sky130_fd_sc_hd` in the PDK
   from the clock port and lengthened until the flip-flops inside the PEs
   (the macro's own clock tree from its timing model, `max_clock_tree_path`)
   get the clock when the registers around the array do, plus `PE_CLK_LATE`
-  in `pnr.py`. OpenROAD's clock tree synthesis builds the trees of the
-  registers and of the SRAMs; `sram_clock.tcl` then takes delay buffers out
-  of the chain at the root of the SRAM tree until the SRAMs get the clock
-  `SRAM_CLK_EARLY` before the registers (their read data has half a cycle).
+  in `pnr.py`. The SRAMs get a tree built by hand as well
+  (`sram_clock_tree.tcl`): a leaf buffer next to each of their 32 clock
+  pins, a tree with four children per buffer over the leaves (halves of
+  halves across the longer side), delay cells in front of the early leaves,
+  and wires of twice the default width above the leaves (`sram_ctree_ndr`,
+  applied before global routing).
+  OpenROAD's clock tree synthesis builds the trees of the registers only;
+  `sram_clock.tcl` then adds delay at the root of the SRAM tree until the
+  SRAMs get the clock `SRAM_CLK_EARLY` before the registers (their read data
+  has half a cycle), if the tree is earlier than that. Clock nets are routed
+  on met2 - met5.
 * The chip is synthesised with `IN_PIPE = 1` (a register stage of its own in
   front of the array, see `docs/spec.md`) and `CLOCK_GATING = 1`: the core
   datapath behind the library's clock gating cell (`gemm_cg_sky130.sv` in
