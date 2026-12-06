@@ -21,6 +21,7 @@ and analyses timing with OpenSTA at the typical (tt, 25 C, 1.80 V) and the slow
 | `sys_8_nopipe` | 8 x 8 systolic array without the product register |
 | `core_8` | `gemm_core`: array, skew lines, controller, output FIFO |
 | `top_8` | complete accelerator, operand memories as black boxes |
+| `requant` | the output requantisation stage alone (`gemm_requant`) |
 
 Tools: Yosys 0.40 or newer and OpenSTA (the `sta` binary, also part of
 OpenROAD) on `PATH`. With nix:

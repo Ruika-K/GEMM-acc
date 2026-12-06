@@ -6,7 +6,7 @@ lint:
 	verilator --lint-only -Wall --top-module gemm_top $(RTL)
 
 test:
-	python3 -m pytest tb/ -v
+	python3 -m pytest tb/ model/ -v
 
 syn-ecp5:
 	python3 syn/ecp5/run.py

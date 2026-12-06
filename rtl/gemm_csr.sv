@@ -8,13 +8,16 @@
 //   0x08 DIM_M   RW  rows of A and C
 //   0x0C DIM_K   RW  columns of A, rows of B
 //   0x10 DIM_N   RW  columns of B and C
-//   0x14 CFG     RW  [0] BIAS_EN
+//   0x14 CFG     RW  [0] BIAS_EN  [1] REQ_EN (reads 0 without REQUANT)
 //   0x18 CYCLES  R   clock cycles of the last run, START to last result
 //   0x1C INFO    R   [7:0] ROWS [15:8] COLS [23:16] DATA_W [31:24] ACC_W
+//   0x20 QSCALE  RW  [15:0] M0  [21:16] S              (see gemm_requant)
+//   0x24 QOUT    RW  [7:0] ZP_OUT  [15:8] LO  [23:16] HI   (signed)
 //
 // A CTRL request is only accepted while the block is neither running nor
 // loading and the dimensions it needs are in range (1 .. 2^DIM_W - 1, and
-// K <= K_MAX). Otherwise it is dropped and ERR is set. DIM_* and CFG are
+// K <= K_MAX); START with REQ_EN also needs S in 16 .. 47 and LO <= HI.
+// Otherwise it is dropped and ERR is set. DIM_*, CFG, QSCALE and QOUT are
 // write-protected while BUSY or LOADING. DONE is cleared by the next START.
 // -----------------------------------------------------------------------------
 module gemm_csr #(
@@ -23,7 +26,8 @@ module gemm_csr #(
     parameter int ROWS   = 8,
     parameter int COLS   = 8,
     parameter int DIM_W  = 16,
-    parameter int K_MAX  = 1024
+    parameter int K_MAX  = 1024,
+    parameter bit REQUANT = 1
 ) (
     input  logic             clk,
     input  logic             rst_n,
@@ -54,6 +58,12 @@ module gemm_csr #(
     output logic [DIM_W-1:0] k_o,
     output logic [DIM_W-1:0] n_o,
     output logic             bias_en_o,
+    output logic             req_en_o,
+    output logic [15:0]      req_m0_o,
+    output logic [5:0]       req_s_o,
+    output logic [7:0]       req_zp_o,
+    output logic [7:0]       req_lo_o,
+    output logic [7:0]       req_hi_o,
 
     // Requests (one-cycle pulses, already checked, registered)
     output logic             start_o,
@@ -79,6 +89,8 @@ module gemm_csr #(
     localparam logic [5:0] A_CFG    = 6'h05;
     localparam logic [5:0] A_CYCLES = 6'h06;
     localparam logic [5:0] A_INFO   = 6'h07;
+    localparam logic [5:0] A_QSCALE = 6'h08;
+    localparam logic [5:0] A_QOUT   = 6'h09;
 
     // ------------------------------------------------------------------
     // Write channel: address and data are captured independently, the write
@@ -142,7 +154,12 @@ module gemm_csr #(
     assign dims_a_ok    = (m_o != '0) && k_ok;
     assign dims_b_ok    = (n_o != '0) && k_ok;
     assign dims_bias_ok = (n_o != '0);
-    assign dims_run_ok  = (m_o != '0) && (n_o != '0) && k_ok;
+    // The requantisation parameters are checked only if they are used.
+    logic req_ok;
+    assign req_ok       = !req_en_o ||
+                          ((req_s_o >= 6'd16) && (req_s_o <= 6'd47) &&
+                           ($signed(req_lo_o) <= $signed(req_hi_o)));
+    assign dims_run_ok  = (m_o != '0) && (n_o != '0) && k_ok && req_ok;
 
     logic ctrl_wr, req_start, req_a, req_b, req_bias, req_bad;
     logic acc_start, acc_a, acc_b, acc_bias;
@@ -201,6 +218,12 @@ module gemm_csr #(
             k_o       <= '0;
             n_o       <= '0;
             bias_en_o <= 1'b0;
+            req_en_o  <= 1'b0;
+            req_m0_o  <= '0;
+            req_s_o   <= '0;
+            req_zp_o  <= '0;
+            req_lo_o  <= '0;
+            req_hi_o  <= '0;
             busy_o    <= 1'b0;
             done_o    <= 1'b0;
             loading_q <= 1'b0;
@@ -212,7 +235,13 @@ module gemm_csr #(
                     A_DIM_M: m_o       <= DIM_W'(strobe(32'(m_o)));
                     A_DIM_K: k_o       <= DIM_W'(strobe(32'(k_o)));
                     A_DIM_N: n_o       <= DIM_W'(strobe(32'(n_o)));
-                    A_CFG:   bias_en_o <= wstrb_q[0] ? wdata_q[0] : bias_en_o;
+                    A_CFG: begin
+                        bias_en_o <= wstrb_q[0] ? wdata_q[0] : bias_en_o;
+                        req_en_o  <= wstrb_q[0] ? (wdata_q[1] && REQUANT) : req_en_o;
+                    end
+                    A_QSCALE: {req_s_o, req_m0_o} <= 22'(strobe({10'd0, req_s_o, req_m0_o}));
+                    A_QOUT:   {req_hi_o, req_lo_o, req_zp_o} <=
+                                  24'(strobe({8'd0, req_hi_o, req_lo_o, req_zp_o}));
                     default: ;
                 endcase
             end
@@ -252,7 +281,9 @@ module gemm_csr #(
                 A_DIM_M:  rdata_o <= 32'(m_o);
                 A_DIM_K:  rdata_o <= 32'(k_o);
                 A_DIM_N:  rdata_o <= 32'(n_o);
-                A_CFG:    rdata_o <= {31'd0, bias_en_o};
+                A_CFG:    rdata_o <= {30'd0, req_en_o, bias_en_o};
+                A_QSCALE: rdata_o <= {10'd0, req_s_o, req_m0_o};
+                A_QOUT:   rdata_o <= {8'd0, req_hi_o, req_lo_o, req_zp_o};
                 A_CYCLES: rdata_o <= cycles_q;
                 A_INFO:   rdata_o <= {8'(ACC_W), 8'(DATA_W), 8'(COLS), 8'(ROWS)};
                 default:  rdata_o <= 32'd0;

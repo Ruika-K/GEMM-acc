@@ -3,6 +3,10 @@
 //
 //   C[M x N] = A[M x K] * B[K x N] + bias[N]      (bias optional, added to every row)
 //
+// With REQUANT and CFG.REQ_EN, every element of C is requantised to int8 on
+// its way out (gemm_requant: scale, round, zero point, clamp; ReLU is the
+// lower clamp).
+//
 //   s_axi   AXI4-Lite   registers (see gemm_csr)
 //   s_axis  AXI4-Stream operands in, one element per beat, row-major
 //   m_axis  AXI4-Stream results out, one element per beat, tile order
@@ -16,7 +20,7 @@
 //             +------+        | memories  |    | a, b, d
 //                             +-----------+    v
 //             +------+  cmd, read addresses  +------+  rows  +-----+
-//  s_axi  --> | csr  | --start--> | seq | -> | core | -----> | out | --> m_axis
+//  s_axi  --> | csr  | --start--> | seq | -> | core | -----> | out | --> requant --> m_axis
 //             +------+                       +------+        +-----+
 // -----------------------------------------------------------------------------
 module gemm_top #(
@@ -36,7 +40,8 @@ module gemm_top #(
     parameter int DIM_W      = 16,
     parameter int MEM_SPLIT  = 0,      // see gemm_mem: 1 = one RAM per lane
     parameter int IN_PIPE    = 0,      // see gemm_core: extra stages in front of the array
-    parameter bit CLOCK_GATING = 0     // see gemm_core: datapath clock stopped while idle
+    parameter bit CLOCK_GATING = 0,    // see gemm_core: datapath clock stopped while idle
+    parameter bit REQUANT    = 1       // output requantisation stage (gemm_requant)
 ) (
     input  logic        aclk,
     input  logic        aresetn,      // synchronous, active low
@@ -85,6 +90,10 @@ module gemm_top #(
     // ------------------------------------------------------------------
     logic [DIM_W-1:0] dim_m, dim_k, dim_n;
     logic             bias_en;
+    logic             req_en;
+    logic [15:0]      req_m0;
+    logic [5:0]       req_s;
+    logic [7:0]       req_zp, req_lo, req_hi;
     logic             start, start_out, load_a, load_b, load_bias;
     logic             run_done, load_done, load_err;
     /* verilator lint_off UNUSED */
@@ -100,7 +109,8 @@ module gemm_top #(
         .ROWS  (ROWS),
         .COLS  (COLS),
         .DIM_W (DIM_W),
-        .K_MAX (K_MAX)
+        .K_MAX (K_MAX),
+        .REQUANT(REQUANT)
     ) u_csr (
         .clk        (aclk),
         .rst_n      (aresetn),
@@ -123,6 +133,12 @@ module gemm_top #(
         .k_o        (dim_k),
         .n_o        (dim_n),
         .bias_en_o  (bias_en),
+        .req_en_o   (req_en),
+        .req_m0_o   (req_m0),
+        .req_s_o    (req_s),
+        .req_zp_o   (req_zp),
+        .req_lo_o   (req_lo),
+        .req_hi_o   (req_hi),
         .start_o    (start),
         .start_out_o(start_out),
         .load_a_o   (load_a),
@@ -302,29 +318,74 @@ module gemm_top #(
     );
 
     // ------------------------------------------------------------------
-    // Result serialiser
+    // Result serialiser and requantisation
     // ------------------------------------------------------------------
+    // Without REQUANT, gemm_out drives m_axis directly, as before. With it,
+    // the elements go through gemm_requant (which passes them through
+    // unchanged while REQ_EN is off), and the run is done when the last one
+    // leaves it: DONE must be visible to a read issued after TLAST.
+    localparam int OUT_W = REQUANT ? ACC_W : 32;
+
+    logic             o_valid, o_ready, o_last, o_done;
+    logic [OUT_W-1:0] o_data;
+
     gemm_out #(
         .ACC_W (ACC_W),
         .ROWS  (ROWS),
         .COLS  (COLS),
         .DIM_W (DIM_W),
-        .AXIS_W(32)
+        .AXIS_W(OUT_W)
     ) u_out (
         .clk      (aclk),
         .rst_n    (aresetn),
         .start_i  (start_out),
         .m_i      (dim_m),
         .n_i      (dim_n),
-        .done_o   (run_done),
+        .done_o   (o_done),
         .c_valid_i(c_valid),
         .c_ready_o(c_ready),
         .c_last_i (c_last),
         .c_i      (c_row),
-        .m_valid_o(m_axis_tvalid),
-        .m_ready_i(m_axis_tready),
-        .m_data_o (m_axis_tdata),
-        .m_last_o (m_axis_tlast)
+        .m_valid_o(o_valid),
+        .m_ready_i(o_ready),
+        .m_data_o (o_data),
+        .m_last_o (o_last)
     );
+
+    if (REQUANT) begin : g_requant
+        gemm_requant #(.ACC_W(ACC_W), .AXIS_W(32)) u_requant (
+            .clk      (aclk),
+            .rst_n    (aresetn),
+            .en_i     (req_en),
+            .m0_i     (req_m0),
+            .s_i      (req_s),
+            .zp_i     (req_zp),
+            .lo_i     (req_lo),
+            .hi_i     (req_hi),
+            .s_valid_i(o_valid),
+            .s_ready_o(o_ready),
+            .s_data_i (o_data),
+            .s_last_i (o_last),
+            .m_valid_o(m_axis_tvalid),
+            .m_ready_i(m_axis_tready),
+            .m_data_o (m_axis_tdata),
+            .m_last_o (m_axis_tlast)
+        );
+        assign run_done = m_axis_tvalid && m_axis_tready && m_axis_tlast;
+        /* verilator lint_off UNUSED */
+        logic unused_done;
+        assign unused_done = o_done;
+        /* verilator lint_on UNUSED */
+    end else begin : g_direct
+        assign m_axis_tvalid = o_valid;
+        assign o_ready       = m_axis_tready;
+        assign m_axis_tdata  = o_data;
+        assign m_axis_tlast  = o_last;
+        assign run_done      = o_done;
+        /* verilator lint_off UNUSED */
+        logic [46:0] unused_req;
+        assign unused_req = {req_en, req_m0, req_s, req_zp, req_lo, req_hi};
+        /* verilator lint_on UNUSED */
+    end
 
 endmodule

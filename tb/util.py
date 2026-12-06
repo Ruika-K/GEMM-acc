@@ -42,3 +42,12 @@ def cpa_latency(dut):
     if seg == 0 or seg >= acc_w:
         return 0
     return -(-acc_w // int(dut.CPA_SEG.value))
+
+
+def requant_latency(dut):
+    """Cycles the output requantisation stage adds to a run (0 where absent:
+    gemm_top with REQUANT = 0, or a netlist synthesised before it existed)."""
+    try:
+        return 7 if int(dut.REQUANT.value) else 0
+    except AttributeError:
+        return 0

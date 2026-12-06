@@ -76,7 +76,9 @@ CPA = rtl("gemm_cpa")
 PE = rtl("gemm_mac", "gemm_pe")
 ARRAY = rtl("gemm_mac", "gemm_cpa", "gemm_pe", "gemm_array")
 CORE = ARRAY + rtl("gemm_reg", "gemm_delay", "gemm_fifo", "gemm_dcnt", "gemm_ctrl", "gemm_cg", "gemm_core")
-TOP = CORE + rtl("gemm_tile_iter", "gemm_load", "gemm_seq", "gemm_out", "gemm_csr", "gemm_top")
+TOP = CORE + rtl("gemm_tile_iter", "gemm_load", "gemm_seq", "gemm_out", "gemm_requant", "gemm_csr",
+                 "gemm_top")
+REQUANT = rtl("gemm_reg", "gemm_fifo", "gemm_requant")
 BCAST = rtl("gemm_mac", "gemm_cpa") + [ROOT / "syn" / "common" / "gemm_array_bcast.sv"]
 MEM_BB = HERE / "gemm_mem_blackbox.sv"
 # The complete chip: operand memories from sky130 SRAM macros (OpenRAM).
@@ -127,6 +129,10 @@ def jobs():
         # and its faster form for the variants with the carry-save multiplier.
         "cpa": dict(top="gemm_cpa", sources=CPA, params={}),
         "cpa_m": dict(top="gemm_cpa", sources=CPA, params={"SEG": CPA_SEG_MUL}, period=PERIOD_MUL),
+        # The output requantisation stage on its own, mapped like the chip
+        # it goes into (abc="delay"): its pipeline is cut for the 5 ns of
+        # the chip (docs/numerics.md, section 6).
+        "requant": dict(top="gemm_requant", sources=REQUANT, params={}, abc="delay"),
     }
     for seg in SEGS:
         out[f"mac_s{seg}"] = dict(top="gemm_mac", sources=MAC, params={"ACC_SEG": seg},

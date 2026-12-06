@@ -2,6 +2,8 @@
 
 import os
 import random
+import sys
+from pathlib import Path
 
 import cocotb
 import numpy as np
@@ -9,6 +11,8 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge, with_timeout
 
 from gemm_host import (
+    CFG_BIAS_EN,
+    CFG_REQ_EN,
     CTRL_LOAD_A,
     CTRL_LOAD_B,
     CTRL_START,
@@ -18,6 +22,8 @@ from gemm_host import (
     REG_DIM_M,
     REG_DIM_N,
     REG_INFO,
+    REG_QOUT,
+    REG_QSCALE,
     REG_STATUS,
     ST_BUSY,
     ST_DONE,
@@ -28,7 +34,10 @@ from gemm_host import (
     tile_order,
     untile,
 )
-from util import cpa_latency, in_pipe, random_matrix
+from util import cpa_latency, in_pipe, random_matrix, requant_latency
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "model"))
+from quant import forward, quantize_multiplier, quantize_mlp, quantize_pixels, requant  # noqa: E402
 
 CLK_NS = 10
 SEED = int(os.environ.get("TB_SEED", "1"))
@@ -292,8 +301,9 @@ async def throughput(dut):
     if p.out_depth >= p.rows:
         # Preload of the first tile plus serialising the last one, plus the
         # final adders at the north edge when carries are saved, plus the
-        # extra stages in front of the array.
-        bound = p.rows * p.cols + p.rows + 8 + cpa_latency(dut) + in_pipe(dut)
+        # extra stages in front of the array and the requantisation stage.
+        bound = (p.rows * p.cols + p.rows + 8 + cpa_latency(dut) + in_pipe(dut)
+                 + requant_latency(dut))
         assert overhead <= bound, f"overhead {overhead} > {bound}"
 
 
@@ -332,3 +342,143 @@ async def clock_gating(dut):
     assert await edges(dclk, 20, dut.aclk) == 0, "datapath clock runs while idle"
     await check(host, *operands(p, rng, 2 * p.rows, 7, p.cols + 1))
 
+
+
+# ----------------------------------------------------------------------------
+# Output requantisation (REQUANT = 1, CFG.REQ_EN): docs/numerics.md
+# ----------------------------------------------------------------------------
+
+def has_requant(dut):
+    return requant_latency(dut) > 0
+
+
+def requant_params(rng, k, relu=False, bias=True):
+    """(M0, S, zp, lo, hi) that spread the results over the int8 range: the
+    sum of k products of random int8 values has a standard deviation of about
+    128 * 128 / 3 * sqrt(k), a random 16-bit bias one of 2^16 / sqrt(12)."""
+    std = ((128 * 128 / 3) ** 2 * max(k, 1) + (bias * 2 ** 16 / 12 ** 0.5) ** 2) ** 0.5
+    m0, s = quantize_multiplier(rng.uniform(15, 50) / std)
+    if relu:
+        zp = rng.randint(-128, -40)
+        lo, hi = zp, 127
+    else:
+        zp = rng.randint(-40, 40)
+        lo, hi = -128, 127
+        if rng.random() < 0.3:
+            lo, hi = rng.randint(-128, -60), rng.randint(60, 127)
+    return int(m0), int(s), zp, lo, hi
+
+
+async def check_requant(host, a, b, bias, rq, budget_cycles=60000):
+    got, cycles = await with_timeout(host.gemm(a, b, bias, requant=rq), budget_cycles * CLK_NS, "ns")
+    exp = requant(reference(a, b, bias), *rq)
+    assert np.array_equal(got, exp), f"mismatch, requant {rq}\nexpected:\n{exp}\ngot:\n{got}"
+    return got, cycles
+
+
+@cocotb.test()
+async def requant_registers(dut):
+    """QSCALE / QOUT / CFG.REQ_EN: read-back, field widths, byte strobes,
+    write protection, and the legality checks of START."""
+    p, rng, host = await setup(dut, SEED + 20)
+    ax = host.axil
+    await ax.write(REG_CFG, CFG_BIAS_EN | CFG_REQ_EN)
+    if not has_requant(dut):
+        assert await ax.read(REG_CFG) == CFG_BIAS_EN, "REQ_EN must read 0 without the stage"
+        return
+    assert await ax.read(REG_CFG) == CFG_BIAS_EN | CFG_REQ_EN
+    for reg in (REG_QSCALE, REG_QOUT):
+        assert await ax.read(reg) == 0
+    await ax.write(REG_QSCALE, 0xFFFFFFFF)
+    await ax.write(REG_QOUT, 0xFFFFFFFF)
+    assert await ax.read(REG_QSCALE) == 0x3FFFFF
+    assert await ax.read(REG_QOUT) == 0xFFFFFF
+    await ax.write(REG_QOUT, 0x00123456, strb=0x2)               # only LO
+    assert await ax.read(REG_QOUT) == 0xFF34FF
+
+    # START with REQ_EN and S or LO / HI out of range is refused.
+    await host.set_dims(1, 1, 1, req_en=True)
+    for m0, s, zp, lo, hi in ((0x8000, 15, 0, -128, 127), (0x8000, 48, 0, -128, 127),
+                              (0x8000, 20, 0, 5, 4), (0x8000, 63, 0, -128, 127)):
+        await host.set_requant(m0, s, zp, lo, hi)
+        await ax.write(REG_CTRL, CTRL_START)
+        assert await host.status() == ST_ERR, (m0, s, zp, lo, hi)
+        await ax.write(REG_STATUS, ST_ERR)
+    # ... and not checked while REQ_EN is off: the int32 results as before.
+    a, b, bias = operands(p, rng, p.rows + 1, 3, p.cols + 1)
+    await check(host, a, b, bias)
+
+    # Write-protected while loading.
+    await host.set_requant(0x8000, 20, 1, -2, 3)
+    await ax.write(REG_CTRL, CTRL_LOAD_A)
+    await ax.write(REG_QSCALE, 0x00101234)
+    await ax.write(REG_QOUT, 0)
+    assert await ax.read(REG_QSCALE) == (20 << 16) | 0x8000
+    assert await ax.read(REG_QOUT) == (3 << 16) | (0xFE << 8) | 1
+    await stream_send(dut, [0] * (p.rows + 1) * 3, rng)
+    while (await host.status()) & ST_LOADING:
+        pass
+    assert await host.status() == ST_DONE          # from the run above
+
+
+@cocotb.test()
+async def requant_runs(dut):
+    """Random shapes and parameters, with and without ReLU and bias; the same
+    run again right after TLAST; and the same run with REQ_EN off takes the
+    same number of cycles (the stage has one latency for both)."""
+    if not has_requant(dut):
+        return
+    p, rng, host = await setup(dut, SEED + 21)
+    inside = clamped = 0
+    for i in range(6):
+        m, k, n = random_dims(p, rng, k_hi=40)
+        a, b, bias = operands(p, rng, m, k, n, bias=rng.random() < 0.7)
+        rq = requant_params(rng, k, relu=i % 3 == 1, bias=bias is not None)
+        got, cycles = await check_requant(host, a, b, bias, rq)
+        lo, hi = rq[3], rq[4]
+        clamped += int(np.sum((got == lo) | (got == hi)))
+        inside += int(np.sum((got > lo) & (got < hi)))
+        got2, cycles2 = await with_timeout(host.run(m, n), 60000 * CLK_NS, "ns")
+        assert np.array_equal(got2, got) and cycles2 == cycles
+        cycles_int32 = await check(host, a, b, bias)
+        assert cycles_int32 == cycles, f"cycles with REQ_EN {cycles}, without {cycles_int32}"
+    dut._log.info("%d outputs inside lo .. hi, %d clamped", inside, clamped)
+    assert inside > clamped > 0, "the runs do not exercise both rounding and clamping"
+
+
+@cocotb.test()
+async def requant_stalls(dut):
+    """Slow source, slow sink and delayed register accesses, with requantisation."""
+    if not has_requant(dut):
+        return
+    p, rng, host = await setup(dut, SEED + 22, p_valid=0.5, p_ready=0.3, axil_delay=3)
+    for i in range(3):
+        m, k, n = random_dims(p, rng, k_hi=20)
+        a, b, bias = operands(p, rng, m, k, n)
+        await check_requant(host, a, b, bias, requant_params(rng, k, relu=i == 1))
+
+
+@cocotb.test()
+async def requant_two_layers(dut):
+    """A small quantised MLP built by model/quant.py, run layer by layer: the
+    int8 output of the first layer is the A operand of the second."""
+    if not has_requant(dut):
+        return
+    p, rng, host = await setup(dut, SEED + 23)
+    nrng = np.random.default_rng(SEED)
+    k0, k1, n = 48, 2 * p.cols + 3, p.cols + 1
+    m = p.rows + 2
+    if not (p.fits(m, k0, k1) and p.fits(m, k1, n)):
+        return
+    w0, b0 = nrng.normal(0, 0.2, (k0, k1)), nrng.normal(0, 0.1, k1)
+    w1, b1 = nrng.normal(0, 0.3, (k1, n)), nrng.normal(0, 0.1, n)
+    x_calib = nrng.uniform(0, 1, (256, k0))
+    qin, layers = quantize_mlp([w0, w1], [b0, b1], x_calib)
+    pixels = nrng.integers(0, 256, (m, k0))
+    x = quantize_pixels(pixels, qin)
+    exp = forward(layers, x)
+    for layer, e in zip(layers, exp):
+        rq = (int(layer.m0[0]), int(layer.s[0]), layer.out.zp, layer.lo, layer.hi)
+        x, _ = await check_requant(host, x, layer.w, layer.bias[None, :], rq)
+        assert np.array_equal(x, e)
+    dut._log.info("two layers: %s", exp[-1][0])

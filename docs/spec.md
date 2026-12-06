@@ -13,7 +13,17 @@ C[M x N] = A[M x K] * B[K x N] + bias[N]
 * bias: optional signed vector, `ACC_W` bits, added to every row of C. This is
   the fully connected layer of a quantised network: `M` input vectors, `K`
   inputs, `N` outputs.
-* C: signed, `ACC_W` bits.
+* C: signed, `ACC_W` bits; or, with the output requantisation on
+  (`CFG.REQ_EN`), int8:
+
+  ```
+  C8[i][j] = clamp(((C[i][j] * M0 + 2^(S-1)) >> S) + ZP_OUT, LO, HI)
+  ```
+
+  with `M0`, `S`, `ZP_OUT`, `LO`, `HI` from registers (section 5.2). This is
+  the output stage of a quantised layer; ReLU is `LO = ZP_OUT`. The arithmetic
+  is derived in [numerics.md](numerics.md), and `model/quant.py` is its
+  bit-accurate reference.
 
 `M`, `K` and `N` are run-time values; the array size is a compile-time value.
 Matrices larger than the array are processed tile by tile.
@@ -33,8 +43,11 @@ two extra multipliers per output and quantised inference does not need them.
             +------+        | memories  |    | a, b, d
                             +-----------+    v
             +------+   cmd, read addresses +------+  rows  +-----+
- s_axi  --> | csr  | --start--> | seq | -> | core | -----> | out | --> m_axis
-            +------+                       +------+        +-----+
+ s_axi  --> | csr  | --start--> | seq | -> | core | -----> | out | --+
+            +------+                       +------+        +-----+   |
+                                                    +---------+      |
+                                          m_axis <-- | requant | <--+
+                                                    +---------+
 ```
 
 Inside `gemm_core`:
@@ -67,6 +80,7 @@ Inside `gemm_core`:
 | `gemm_dcnt`      | Down-counter that only reports when it reaches 1 (loader) |
 | `gemm_seq`       | Feeds commands, operands and bias to the core |
 | `gemm_out`       | Serialises result rows |
+| `gemm_requant`   | Output requantisation, int32 to int8 (2.7) |
 | `gemm_csr`       | AXI4-Lite registers |
 | `gemm_top`       | Top level |
 
@@ -244,6 +258,34 @@ The operand stream uses the registered memory output as its holding stage: a
 new word is read whenever that stage is empty or its beat is being accepted,
 which gives one beat per cycle without an extra skid buffer.
 
+### 2.7 Output requantisation
+
+`gemm_requant` sits on the element stream after `gemm_out`, outside the core:
+the tile period and the credit loop of the core are not affected, and a run
+gets longer by its latency, 7 cycles, once.
+
+```
+  0  input register
+  1  acc * M0 as two rows: 16 partial products, 3:2 compressor tree
+  2  the add of the two rows: 48 bits
+  3  >> (S - 1): a fixed 15, then 0 .. 31
+  4  saturate to 12 bits, + 1, >> 1               (round half up)
+  5  + ZP_OUT, clamp to LO .. HI
+     output FIFO, 8 entries
+```
+
+* One element per cycle, one multiplier. The pipeline never stalls: like the
+  core, the stage accepts an element only when its output FIFO is sure to
+  have room for it, so its ready is a register. `gemm_out` pops the core's
+  output FIFO with that ready, and that pop is the slowest path of the chip.
+* The rounding constant `2^(S-1)` is not needed: `(p + 2^(S-1)) >> S ==
+  ((p >> (S-1)) + 1) >> 1`. The saturation before the rounding add is exact
+  for any `|ZP_OUT| <= 128`. Both are proved in [numerics.md](numerics.md).
+* The multiplier is a compressor tree and one add, like `gemm_mac_cs`: Yosys'
+  Booth multiplier ends in a ripple-carry adder.
+* With `REQ_EN` off, the int32 values pass through with the same latency.
+* `DONE` and `CYCLES` end when the last element leaves the stage.
+
 ## 3. Parameters
 
 | Parameter    | Default | Meaning |
@@ -264,6 +306,7 @@ which gives one beat per cycle without an extra skid buffer.
 | `B_DEPTH`    | 1024    | B memory depth, words of `COLS` elements |
 | `BIAS_DEPTH` | 64      | Bias memory depth, words of `COLS` elements |
 | `DIM_W`      | 16      | Width of the M, K, N registers |
+| `REQUANT`    | 1       | Output requantisation stage (`gemm_requant`); 0: `gemm_out` drives `m_axis` directly |
 
 Accumulator sizing: the largest product magnitude is `2^(2*DATA_W-2)`, so `K`
 products fit in `2*DATA_W + ceil(log2(K))` bits. For int8 and `K_MAX = 1024`
@@ -355,14 +398,20 @@ One clock (`aclk`), synchronous active-low reset (`aresetn`).
 | 0x08   | `DIM_M`  | RW     | Rows of A and C |
 | 0x0C   | `DIM_K`  | RW     | Columns of A, rows of B |
 | 0x10   | `DIM_N`  | RW     | Columns of B and C |
-| 0x14   | `CFG`    | RW     | `[0] BIAS_EN` |
+| 0x14   | `CFG`    | RW     | `[0] BIAS_EN` `[1] REQ_EN` (reads 0 with `REQUANT = 0`) |
 | 0x18   | `CYCLES` | R      | Clock cycles of the last run, `START` to last result element |
 | 0x1C   | `INFO`   | R      | `[7:0] ROWS` `[15:8] COLS` `[23:16] DATA_W` `[31:24] ACC_W` |
+| 0x20   | `QSCALE` | RW     | `[15:0] M0` (unsigned) `[21:16] S` |
+| 0x24   | `QOUT`   | RW     | `[7:0] ZP_OUT` `[15:8] LO` `[23:16] HI` (signed) |
 
 * One `CTRL` request per write. A request is accepted only while neither
   `BUSY` nor `LOADING`, with the dimensions it needs in `1 .. 2^DIM_W - 1` and
-  `K <= K_MAX`. Otherwise it is dropped and `ERR` is set.
-* `DIM_*` and `CFG` are write-protected while `BUSY` or `LOADING`.
+  `K <= K_MAX`; `START` with `REQ_EN` also needs `16 <= S <= 47` and
+  `LO <= HI`. Otherwise it is dropped and `ERR` is set.
+* `DIM_*`, `CFG`, `QSCALE` and `QOUT` are write-protected while `BUSY` or
+  `LOADING`.
+* With `REQ_EN`, every result element is the int8 value, sign-extended to 32
+  bits; the stream is otherwise the same.
 * `DONE` is set together with the last result element and cleared by the next
   `START`.
 * `ERR` is also set when a load does not fit its memory. The stream is still
@@ -374,7 +423,8 @@ One clock (`aclk`), synchronous active-low reset (`aresetn`).
 2. Write `LOAD_A`, send `M * K` elements of A in row-major order.
 3. Write `LOAD_B`, send `K * N` elements of B in row-major order.
 4. If `BIAS_EN`: write `LOAD_BIAS`, send `N` elements.
-5. Write `START`, receive `M * N` elements.
+5. With `REQ_EN`: write `QSCALE` and `QOUT` (any time before `START`).
+6. Write `START`, receive `M * N` elements.
 
 Operands stay in the memories. A later run can replace only one of them,
 provided `K` and `N` are unchanged for a kept B, and `K` for a kept A.
@@ -399,6 +449,15 @@ plain row-major order. `tb/gemm_host.py` contains the reference reordering
   in memories and unused lanes), reuse of loaded operands, restart immediately
   after `TLAST`, stalled streams and delayed register accesses, extreme values,
   rejected requests, load overflow, and a throughput check on a 16-tile run.
+* Output requantisation: `model/quant.py` is the reference, and
+  `model/test_quant.py` checks the way the RTL computes it (partial products,
+  shift, saturation, rounding) against it, step by step, on edge cases,
+  exact ties for every `S` and 200 000 random cases. `gemm_requant` has its own
+  testbench (the same edge cases and ties, random cases under stalls on both
+  sides, the pass-through, one element per cycle and a fixed latency), and
+  the top level runs random shapes and parameters, ReLU, stalls, the
+  registers and their checks, and a two-layer quantised MLP from
+  `model/quant.py` whose first-layer output is the A operand of the second.
 * Inputs carry random data whenever they are not valid, and operands outside
   the active region are random or stale, so anything that should be ignored is
   actively wrong.
@@ -423,7 +482,10 @@ plain row-major order. `tb/gemm_host.py` contains the reference reordering
    the array before layout; the complete chip with SRAM macros placed and
    routed. Planned: power from simulated activity, clock gating, a clock tree
    with less skew between PEs.
-6. **[planned]** Extensions, in no fixed order: output requantisation (shift,
-   saturate, ReLU), row-major result order through a band buffer, several
-   elements per input beat, weight-stationary mode, overlapping drain with the
-   next compute phase, operand gating for unused rows, zero skipping.
+6. **[in progress]** An int8 inference datapath: output requantisation with
+   ReLU **[done]** (in simulation; not yet in the chip), softmax, an MNIST
+   MLP end to end.
+7. **[planned]** Extensions, in no fixed order: row-major result order through
+   a band buffer, several elements per input beat, weight-stationary mode,
+   overlapping drain with the next compute phase, operand gating for unused
+   rows, zero skipping.

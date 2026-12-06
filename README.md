@@ -14,6 +14,13 @@ The RTL is functionally complete and verified in simulation:
 on-chip memories, tiles them over the array and streams the result back, with
 AXI4-Lite registers for control.
 
+In progress: an int8 inference datapath on top of the GEMM. The output
+requantisation (int32 to int8: scale, round, zero point, clamp, ReLU) is in
+the RTL and verified bit for bit against a numpy model in simulation; its
+arithmetic is derived in [docs/numerics.md](docs/numerics.md). It is not in
+the chip yet: the implementation results below are for the design without
+it.
+
 Implementation results are in [docs/results.md](docs/results.md). The main
 target is an ASIC flow on SkyWater sky130 with open tools (Yosys, OpenSTA,
 OpenROAD):
@@ -140,12 +147,15 @@ rtl/gemm_load.sv      input stream to memory layout
 rtl/gemm_tile_iter.sv tile iterator
 rtl/gemm_seq.sv       commands, operands and bias for the core
 rtl/gemm_out.sv       result serialiser
+rtl/gemm_requant.sv   output requantisation, int32 -> int8
 rtl/gemm_csr.sv       AXI4-Lite registers
 rtl/gemm_top.sv       top level
 tb/                   cocotb tests, pytest runner, host model (gemm_host.py)
+model/                bit-accurate numpy model of the int8 datapath (quant.py)
 syn/                  synthesis flows, baseline array, array harness
 docs/results.md       implementation results
 docs/spec.md          specification and roadmap
+docs/numerics.md      arithmetic of the int8 datapath
 ```
 
 ## Running the tests
@@ -165,5 +175,6 @@ make test
 ```
 
 `make test` builds and simulates the array, the core and the top level for
-several parameter combinations and checks every result against numpy. Set `TB_SEED` to change
+several parameter combinations and checks every result against numpy, and
+runs the tests of the numpy model in `model/`. Set `TB_SEED` to change
 the random seed.

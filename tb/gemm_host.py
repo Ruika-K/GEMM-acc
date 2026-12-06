@@ -17,6 +17,11 @@ REG_DIM_N = 0x10
 REG_CFG = 0x14
 REG_CYCLES = 0x18
 REG_INFO = 0x1C
+REG_QSCALE = 0x20
+REG_QOUT = 0x24
+
+CFG_BIAS_EN = 1 << 0
+CFG_REQ_EN = 1 << 1
 
 CTRL_START = 1 << 0
 CTRL_LOAD_A = 1 << 1
@@ -151,11 +156,16 @@ class Host:
     async def status(self):
         return await self.axil.read(REG_STATUS)
 
-    async def set_dims(self, m, k, n, bias_en=False):
+    async def set_dims(self, m, k, n, bias_en=False, req_en=False):
         await self.axil.write(REG_DIM_M, m)
         await self.axil.write(REG_DIM_K, k)
         await self.axil.write(REG_DIM_N, n)
-        await self.axil.write(REG_CFG, int(bias_en))
+        await self.axil.write(REG_CFG, (CFG_BIAS_EN if bias_en else 0) | (CFG_REQ_EN if req_en else 0))
+
+    async def set_requant(self, m0, s, zp, lo, hi):
+        """Requantisation parameters (docs/numerics.md); REQ_EN is in set_dims."""
+        await self.axil.write(REG_QSCALE, (s << 16) | m0)
+        await self.axil.write(REG_QOUT, ((hi & 0xFF) << 16) | ((lo & 0xFF) << 8) | (zp & 0xFF))
 
     async def load(self, ctrl_bit, values):
         """Request a load, then stream the elements in row-major order."""
@@ -184,11 +194,14 @@ class Host:
         assert int(self.dut.irq_o.value) == 1
         return untile(flat, m, n, self.rows, self.cols), await self.axil.read(REG_CYCLES)
 
-    async def gemm(self, a, b, bias=None):
-        """Complete sequence for one multiplication."""
+    async def gemm(self, a, b, bias=None, requant=None):
+        """Complete sequence for one multiplication. requant: None for the
+        int32 results, or (M0, S, zp, lo, hi) for int8 results."""
         m, k = a.shape
         n = b.shape[1]
-        await self.set_dims(m, k, n, bias is not None)
+        await self.set_dims(m, k, n, bias is not None, requant is not None)
+        if requant is not None:
+            await self.set_requant(*requant)
         await self.load_a(a)
         await self.load_b(b)
         if bias is not None:

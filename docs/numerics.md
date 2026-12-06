@@ -149,17 +149,25 @@ TFLite outputs are ever compared bit for bit.
 | `acc` | `ACC_W = 32`, signed; *measured* at most 0.99 M (2^19.9) | 32 |
 | `M0` | `< 2^16`, unsigned | 16 |
 | `acc * M0` | `< 2^31 * 2^16 = 2^47` in magnitude | 48, signed |
-| `y` after the shift | `< 2^47 / 2^16 = 2^31` | 32, signed |
-| `y + zp_out` before the clamp | see below | 10 after saturation |
+| `p >> (S - 1)` | `< 2^47 / 2^15 = 2^32` | 33, signed |
+| the same, saturated | -2048 .. 2047 | 12 |
+| `y`, rounded | -1024 .. 1024 | 12 |
+| `y + zp_out` before the clamp | -1152 .. 1151 | 13 |
 
 The accumulator bound of `docs/spec.md` (26 bits for int8 and `K_MAX = 1024`)
 plus the folded zero point term (`128 * 1024 * 127 < 2^24`) and the real bias
 (4.4 k *measured*) stays below 2^26: there is no overflow to worry about in int32.
 
-The adder for the zero point does not have to be 32 bits wide: `y` is first
-saturated to -512 .. 511. That is exact, because `|zp_out| <= 128`: any `y`
-outside -512 .. 511 gives `y + zp_out` outside -384 .. 383, which the clamp
-to int8 sends to the same bound as the saturated value does.
+Neither the rounding add nor the zero point add has to be 32 bits wide: the
+shifted value `t = p >> (S - 1)` is first saturated to -2048 .. 2047, then
+rounded, `y = (t + 1) >> 1` (section 5). That is exact because
+`|zp_out| <= 128`. If `t > 2047`, the true `y` is at least 1024, so
+`y + zp_out >= 896` and the clamp gives `hi`; the saturated `t = 2047` gives
+`y = 1024` and the clamp gives `hi` as well. If `t < -2048`, the true `y` is
+at most -1024, and the saturated `t = -2048` gives `y = -1024`
+(`floor(-2047 / 2)`); both clamp to `lo`. Any bound with that margin would do:
+saturating to -2047 instead of -2048 gives the same outputs, which the
+mutation test of the testbench confirmed (section 7).
 
 ## 5. Rounding
 
@@ -232,15 +240,68 @@ and sets `ERR`, like a bad dimension.
 * **Tile period:** the stage sits after the array and the credit loop, so
   `K + 2 ROWS - 1` is unchanged. A run gets longer by the latency of the
   stage, once per run (a few cycles), not once per tile.
-* **Pipeline (to be fixed in the RTL, against 197 MHz at the slow corner):**
-  the 32 x 16 multiplication in two stages (for example two 32 x 8 partial
-  products, added in the second), then the shift, then round, saturate, add
-  the zero point and clamp.
+* **Pipeline** (`rtl/gemm_requant.sv`): input register; `acc * M0` as two
+  rows from a 3:2 compressor tree; the 48-bit add of the two rows; the shift;
+  saturation and rounding; zero point and clamp; an 8-entry output FIFO.
+  Latency 7 cycles, one element per cycle. The multiplier was two 32 x 8
+  products at first (Yosys' Booth multipliers); their final adders map to
+  ripple carry chains, and the compressor tree with one add is faster
+  (section 7).
 
-## 7. Open points for the RTL
+## 7. Implementation and verification
 
-* The number of pipeline stages: decided by synthesis of the stage alone at
-  the slow corner, before it goes into the chip.
+**Bit accuracy.** `model/quant.py` is the reference: integer numpy, `>>` for
+the floor shift, no `np.round` on any output. `model/test_quant.py` checks
+the RTL's way of computing it (16 partial products, fixed plus variable
+shift, 12-bit saturation, `(t + 1) >> 1`, zero point, clamp) against the
+reference on 2358 edge cases, among them 504 exact ties covering every `S`
+from 16 to 47, and on 200 000 random cases. The same edge cases and ties, and
+random cases under stalls, run through `gemm_requant` in simulation
+(`tb/test_gemm_requant.py`), for `ACC_W` = 32 and 20.
+
+**The tests catch errors.** Four deliberate changes to the RTL, each run
+against the testbench: rounding without the `+ 1`, the upper saturation bound
+at 255 instead of 2047, the variable shift off by one, and the zero point
+subtracted instead of added. Every one failed the edge and random tests. One
+more change, the lower saturation bound at -2047 instead of -2048, passed, as
+section 4 says it must: the outputs are the same.
+
+**Timing before layout (an estimate).** The stage alone, mapped with Yosys
+0.71 and ABC on the typical-corner library, longest path between registers:
+
+| Multiplier | Typical corner |
+|---|---|
+| two 32 x 8 Booth products, added in the next stage | 3.44 ns |
+| compressor tree, one 48-bit add in the next stage | 2.05 - 2.28 ns |
+
+The chip runs at 377 MHz typical and 197 MHz slow, a factor of 1.9: the
+tree version comes to about 4.0 - 4.4 ns at the slow corner before the
+flip-flops' own times, inside the 5 ns but not by much; the Booth version
+would not fit. The real number comes from `syn/asic/run.py requant` and,
+once it is in the chip, from place and route at the slow corner. Two things
+learnt on the way:
+
+* A lone 48-bit add took 4.78 ns with Yosys' `synth` as is and 1.86 ns with
+  `synth -noabc`: the quick ABC pass at the end of `synth` turns the Sklansky
+  prefix tree back into a ripple chain before the mapping for delay. The
+  chip flow knows this effect (`ABC_DELAY` in `syn/asic/run.py`, for the
+  control logic), and the stage is synthesised with that script.
+* With removing any one stage the longest path stays at 2.0 - 2.2 ns: no
+  single stage limits it.
+
+**Area.** 45 100 um2 before layout (12.0 kGE), mapped like the chip at the
+typical corner; the output FIFO with its head register is 13 100 um2 of it
+(29 %), and the 160 pass-through flip-flops are 3 - 5 k (by cell area). The
+chip's standard cells take 0.42 mm2; the stage adds about 11 % to them.
+
+**Cycles.** A run takes 7 cycles more than before, once (`throughput` test:
+`528 = 16 x 31 + 32` cycles with the stage, `521 = 16 x 31 + 25` without, for
+16 tiles of a 4 x 4 array). The tile period, 31 cycles there, is the same.
+
+## 8. Open points
+
+* Synthesis at the slow corner, then the stage in the chip: place and route,
+  gate-level simulation, sign-off (Reset 3 of the plan).
 * Per-channel scaling, if there is time at the end (it is in the cut list):
   a memory of `(M0, S)` per column, loaded like the bias, read with the
   column index that `gemm_out` already knows.

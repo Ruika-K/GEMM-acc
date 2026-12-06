@@ -32,6 +32,7 @@ TOP_SOURCES = CORE_SOURCES + [
     RTL / "gemm_load.sv",
     RTL / "gemm_seq.sv",
     RTL / "gemm_out.sv",
+    RTL / "gemm_requant.sv",
     RTL / "gemm_csr.sv",
     RTL / "gemm_top.sv",
 ]
@@ -160,6 +161,15 @@ def test_gemm_top_sram(rows, cols, pipe, depth, seg, mul_cs):
     simulate("gemm_top", TOP_SRAM_SOURCES, "test_gemm_top", params)
 
 
+REQUANT_SOURCES = [RTL / "gemm_reg.sv", RTL / "gemm_fifo.sv", RTL / "gemm_requant.sv"]
+
+
+@pytest.mark.parametrize("acc_w", [32, 20])
+def test_gemm_requant(acc_w):
+    """The output requantisation against model/quant.py."""
+    simulate("gemm_requant", REQUANT_SOURCES, "test_gemm_requant", {"ACC_W": acc_w})
+
+
 @pytest.mark.parametrize("width", [16, 5])
 def test_gemm_dcnt(width):
     """The split down-counter of the loader, up to its largest value."""
@@ -245,6 +255,13 @@ def top_params(rows, cols, pipe, depth, split, cs, mul_cs=0):
 @pytest.mark.parametrize("rows,cols,pipe,depth,split", TOP_CONFIGS)
 def test_gemm_top(rows, cols, pipe, depth, split):
     simulate("gemm_top", TOP_SOURCES, "test_gemm_top", top_params(rows, cols, pipe, depth, split, 0))
+
+
+@pytest.mark.parametrize("rows,cols,pipe,depth,split", [(4, 4, 1, 4, 0), (3, 5, 0, 2, 0)])
+def test_gemm_top_no_requant(rows, cols, pipe, depth, split):
+    """Without the requantisation stage: gemm_out drives m_axis as before."""
+    simulate("gemm_top", TOP_SOURCES, "test_gemm_top",
+             {**top_params(rows, cols, pipe, depth, split, 0), "REQUANT": 0})
 
 
 @pytest.mark.parametrize("rows,cols,pipe,depth,split,seg", TOP_CS_CONFIGS)

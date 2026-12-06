@@ -110,7 +110,8 @@ module gemm_top_gls #(
     parameter ACC_SEG    = {seg},
     parameter MUL_CS     = {mul},
     parameter CPA_SEG    = {cpa},
-    parameter IN_PIPE    = 1
+    parameter IN_PIPE    = 1,
+    parameter REQUANT    = {req}
 ) (
     input         aclk,
     input         aresetn,
@@ -256,9 +257,12 @@ def chip(job, init, test_module="test_gemm_top", testcase=None, plusargs=()):
     build = ROOT / "sim_build" / f"gls_{job}_pnr_init{init}"
     build.mkdir(parents=True, exist_ok=True)
     m = re.fullmatch(r"(?:_([sm])(\d+))?", variant)
+    # A chip synthesised before the requantisation stage existed has none;
+    # the testbench skips its tests when the wrapper says REQUANT = 0.
+    requant = "u_requant" in netlists[0].read_text()
     (build / "gemm_top_gls.v").write_text(
         CHIP_WRAPPER.replace("{seg}", m.group(2) or "0").replace("{mul}", "1" if m.group(1) == "m" else "0")
-        .replace("{cpa}", "8" if m.group(1) == "m" else "16"))
+        .replace("{cpa}", "8" if m.group(1) == "m" else "16").replace("{req}", str(int(requant))))
     # The models print every access unless VERBOSE is 0; the netlist cannot
     # set it, so the copies here do.
     models = []
