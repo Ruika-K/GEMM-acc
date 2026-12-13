@@ -52,15 +52,19 @@ Inside `gemm_core`:
 
 | Module           | Role |
 |------------------|------|
-| `gemm_pe`        | Processing element |
+| `gemm_mac`       | Multiply-accumulate datapath of a PE |
+| `gemm_mac_cs`    | The same without a carry-propagate adder in the multiplier (`MUL_CS = 1`) |
+| `gemm_pe`        | Processing element: forwarding registers around a `gemm_mac` |
+| `gemm_cpa`       | Pipelined adder at the north edge, only with `ACC_SEG > 0` |
 | `gemm_array`     | `ROWS x COLS` mesh of PEs, no skew logic |
 | `gemm_delay`     | Fixed delay line used for skew and de-skew |
 | `gemm_fifo`      | Output FIFO |
 | `gemm_ctrl`      | Tile sequencer and output credits |
-| `gemm_core`      | One-tile engine: the five modules above |
+| `gemm_core`      | One-tile engine: the modules above |
 | `gemm_mem`       | Operand memory, one word per array edge |
 | `gemm_load`      | Writes the row-major input stream into the memories |
 | `gemm_tile_iter` | Walks the tiles of a matrix |
+| `gemm_dcnt`      | Down-counter that only reports when it reaches 1 (loader) |
 | `gemm_seq`       | Feeds commands, operands and bias to the core |
 | `gemm_out`       | Serialises result rows |
 | `gemm_csr`       | AXI4-Lite registers |
@@ -77,7 +81,12 @@ Each PE owns one element of C and accumulates it in place.
 | A operand + valid | west -> east   | yes               |
 | B operand         | north -> south | yes               |
 | shift control     | west -> east   | yes               |
-| accumulator chain | south -> north | (the accumulator) |
+| shift chain       | south -> north | (the accumulator) |
+
+Accumulation happens inside a PE and uses none of these connections. The
+shift chain is only used while `shift` is high: the accumulators of a column
+then form a shift register that moves results north, out of the array, and
+takes the next addend in from the south.
 
 Every connection is between neighbouring PEs. The only signal with fan-out
 larger than one PE is `shift_i`, which feeds the `ROWS` PEs of the west column.
@@ -102,18 +111,64 @@ Only control registers (valid, shift) are reset. Operand, product and
 accumulator registers are not: the shift phase that starts every tile
 overwrites the accumulators.
 
+**Saved carries (`ACC_SEG`).** The 32-bit adder in front of the accumulator is
+the longest path of the plain PE. With `ACC_SEG = n > 0` it is cut into n-bit
+segments, and the carry out of a segment is saved in a flip-flop and added to
+the next segment one cycle later instead of rippling on in the same cycle:
+
+```
+segment s:  {carry_s+1, sum_s} <= sum_s + addend_s + carry_s
+```
+
+The accumulated value is then the stored sum plus the saved carries, each at
+the bit position where its segment starts. Since accumulation is a running
+sum, a carry that arrives a cycle late is not lost, it is just still pending.
+The pending carries travel along the shift chain together with the sum (the
+chain is `ACC_W + ceil(ACC_W / n) - 1` bits wide), and one pipelined adder per
+column at the north edge (`gemm_cpa`) adds them in. `ACC_SEG = 1` is a full
+carry-save accumulator. A preloaded addend enters with its carries at zero.
+
+Seen from outside the array this changes one thing: results appear
+`ceil(ACC_W / CPA_SEG)` cycles later (two with the defaults). The spacing
+rules of section 4 and the tile period are the same.
+
+**Multiplier without a final adder (`MUL_CS`).** A multiplier reduces its
+partial products to two rows and then adds the two rows; that addition is the
+other carry chain of the PE. With `MUL_CS = 1` the datapath is `gemm_mac_cs`,
+which stops at the two rows:
+
+```
+stage 1   partial products -> 3:2 compressor tree -> two rows     [register]
+stage 2   accumulator + two rows -> 3:2 compressor -> segmented add
+```
+
+The partial products are Baugh-Wooley, so every row in the tree is positive
+and the tree needs no sign extension; the constant that makes up for the
+inverted terms is split so that the rows add up to the product plus
+`2^(2*DATA_W-1)`, which fits in `2*DATA_W` bits. The top bit of the two rows
+is then rewritten in a way that gives two `ACC_W`-bit rows whose sum is the
+sign-extended product, without the sign of that sum being known. The second
+stage is the segmented addition described above, with one layer of full
+adders in front. Combined with `ACC_SEG > 0` a PE has no carry chain longer
+than `ACC_SEG` bits. Function and timing contract are those of `gemm_mac`.
+
 ### 2.3 Skew and de-skew
 
 All beats are registered once at the core boundary and then delayed:
 
 | Path | Delay (cycles) |
 |------|----------------|
-| A, row `i` (data and valid) | `i` |
-| B, column `j` | `j` |
-| D, column `j` | `j + PE_PIPE` |
-| shift control | 0 |
+| A, row `i` (data and valid) | `i + IN_PIPE` |
+| B, column `j` | `j + IN_PIPE` |
+| D, column `j` | `j + PE_PIPE + IN_PIPE` |
+| shift control | `IN_PIPE` |
 | C, column `j` (after the array) | `COLS - 1 - j` |
-| result tag (valid, last) | `COLS - 1 + PE_PIPE` |
+| result tag (valid, last) | `COLS - 1 + PE_PIPE + IN_PIPE`, plus the latency of the final adders if `ACC_SEG > 0` |
+
+`IN_PIPE` (default 0) adds the same number of stages to every line, so that
+row 0 and column 0 get a register next to the array that does not also take
+the operand from the memory; the chip uses 1. D is registered in every cycle
+and masked per column after its register, by whether the shift beat takes D.
 
 Data delay lines have no reset so that FPGA tools can map them onto
 shift-register LUTs. Only the 1-bit valid and tag lines are reset.
@@ -122,7 +177,7 @@ shift-register LUTs. Only the 1-bit valid and tag lines are reset.
 
 The controller knows nothing about skew. It issues two kinds of beats:
 
-* **shift beat**: one step of the accumulator chains. It drains one row of the
+* **shift beat**: one step of the shift chains. It drains one row of the
   tile that was just computed and preloads one row of the next tile.
 * **operand beat**: one column of A and one row of B.
 
@@ -198,8 +253,13 @@ which gives one beat per cycle without an extra skid buffer.
 | `COLS`       | 8       | Array columns (tile size in N) |
 | `ACC_W`      | 32      | Accumulator width, signed (at most 32) |
 | `PE_PIPE`    | 1       | 1: register between multiplier and adder |
+| `ACC_SEG`    | 0       | 0: plain accumulator adder. n: save a carry every n bits (1: full carry-save) |
+| `MUL_CS`     | 0       | 1: multiplier without a final adder (`gemm_mac_cs`); meant to be used with `ACC_SEG > 0` |
+| `CPA_SEG`    | 16      | With `ACC_SEG > 0`: bits added per cycle by the final adders |
 | `K_MAX`      | 1024    | Largest K, sizes the K counter |
 | `OUT_DEPTH`  | `ROWS`  | Output FIFO depth in rows |
+| `IN_PIPE`    | 0       | Extra register stages between the input registers and the array (2.3) |
+| `CLOCK_GATING` | 0     | 1: the clock of the core datapath (input registers, delay lines, array, output FIFO) stops while the core is idle; the controller keeps the free clock. ASIC only |
 | `A_DEPTH`    | 1024    | A memory depth, words of `ROWS` elements |
 | `B_DEPTH`    | 1024    | B memory depth, words of `COLS` elements |
 | `BIAS_DEPTH` | 64      | Bias memory depth, words of `COLS` elements |
@@ -238,6 +298,9 @@ c_valid_o[j] = 1
 c_o[j]       = next row of the previous result   (row 0 leaves first)
 c_i[j]       = next row of the new addend        (row 0 enters first)
 ```
+
+With `ACC_SEG > 0`, `c_valid_o[j]` and `c_o[j]` are delayed by the final adder
+(`ceil(ACC_W / CPA_SEG)` cycles); `c_i[j]` is not.
 
 A shift phase is `ROWS` beats, not necessarily consecutive. One phase drains
 the previous tile and preloads the next one.
@@ -349,9 +412,18 @@ plain row-major order. `tb/gemm_host.py` contains the reference reordering
 2. **[done]** Skew / de-skew lines, controller and output FIFO; run-time
    `m`, `n`, `k` per tile.
 3. **[done]** Tiling, operand memories, AXI4-Lite and AXI4-Stream interfaces.
-4. **[planned]** FPGA synthesis and implementation: Fmax, LUT / FF / DSP / BRAM,
-   throughput, and Fmax versus array size against a non-systolic baseline.
-5. **[planned]** Extensions, in no fixed order: output requantisation (shift,
+4. **[done]** Implementation, results in [results.md](results.md): ASIC
+   synthesis on sky130 for the complete accelerator, place and route and
+   gate-level simulation for the array, FPGA prototypes on ECP5 and
+   Zynq-7000, and the saved-carry accumulator and the multiplier without a
+   final adder that came out of the timing analysis.
+5. **[in progress]** Physical design beyond the array. Done: the PE as a
+   hard macro and hierarchical place and route of arrays up to 16 x 16; the
+   control logic restructured so that the complete accelerator is as fast as
+   the array before layout; the complete chip with SRAM macros placed and
+   routed. Planned: power from simulated activity, clock gating, a clock tree
+   with less skew between PEs.
+6. **[planned]** Extensions, in no fixed order: output requantisation (shift,
    saturate, ReLU), row-major result order through a band buffer, several
    elements per input beat, weight-stationary mode, overlapping drain with the
    next compute phase, operand gating for unused rows, zero skipping.

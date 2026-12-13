@@ -6,7 +6,7 @@ import random
 import cocotb
 import numpy as np
 from cocotb.clock import Clock
-from cocotb.triggers import ReadOnly, RisingEdge, with_timeout
+from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge, with_timeout
 
 from gemm_host import (
     CTRL_LOAD_A,
@@ -28,7 +28,7 @@ from gemm_host import (
     tile_order,
     untile,
 )
-from util import random_matrix
+from util import cpa_latency, in_pipe, random_matrix
 
 CLK_NS = 10
 SEED = int(os.environ.get("TB_SEED", "1"))
@@ -145,6 +145,17 @@ async def ragged_shapes(dut):
     ]
     for m, k, n in shapes:
         await check(host, *operands(p, rng, m, k, n, bias=rng.random() < 0.5))
+
+
+@cocotb.test()
+async def long_rows(dut):
+    """K above 256 and N above 256: the loader's element counters (gemm_dcnt)
+    cross the boundary of their low half, which the other tests never reach."""
+    p, rng, host = await setup(dut, SEED + 6)
+    assert p.fits(2, 300, 3), "the test needs K_MAX and A_DEPTH of at least 300"
+    await check(host, *operands(p, rng, 2, 300, 3, bias=False))
+    if p.fits(1, 2, 260):      # needs a bias memory of ceil(260 / COLS) words
+        await check(host, *operands(p, rng, 1, 2, 260))
 
 
 @cocotb.test()
@@ -279,5 +290,45 @@ async def throughput(dut):
     dut._log.info("run: %d cycles = 16 x %d + %d", cycles, period, overhead)
     assert overhead >= 0
     if p.out_depth >= p.rows:
-        # Preload of the first tile plus serialising the last one.
-        assert overhead <= p.rows * p.cols + p.rows + 8, f"overhead {overhead}"
+        # Preload of the first tile plus serialising the last one, plus the
+        # final adders at the north edge when carries are saved, plus the
+        # extra stages in front of the array.
+        bound = p.rows * p.cols + p.rows + 8 + cpa_latency(dut) + in_pipe(dut)
+        assert overhead <= bound, f"overhead {overhead} > {bound}"
+
+
+async def edges(sig, cycles, clk):
+    """Rising edges of sig during the given number of cycles of clk."""
+    count = 0
+
+    async def counter():
+        nonlocal count
+        while True:
+            await RisingEdge(sig)
+            count += 1
+
+    task = cocotb.start_soon(counter())
+    await ClockCycles(clk, cycles)
+    task.cancel()
+    return count
+
+
+@cocotb.test()
+async def clock_gating(dut):
+    """With CLOCK_GATING, the datapath clock of the core stops once a run has
+    finished and the core is idle, and runs again for the next run (RTL only:
+    the netlist has no such signal by name)."""
+    try:
+        if int(dut.CLOCK_GATING.value) == 0:
+            return
+        dclk = dut.u_core.dclk
+    except AttributeError:
+        return
+    p, rng, host = await setup(dut, SEED + 11)
+    await ClockCycles(dut.aclk, 2)     # the gate's enable is a register: a cycle late
+    assert await edges(dclk, 20, dut.aclk) == 0, "datapath clock runs after reset"
+    await check(host, *operands(p, rng, p.rows, 5, p.cols))
+    await ClockCycles(dut.aclk, 5)
+    assert await edges(dclk, 20, dut.aclk) == 0, "datapath clock runs while idle"
+    await check(host, *operands(p, rng, 2 * p.rows, 7, p.cols + 1))
+

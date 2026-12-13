@@ -25,12 +25,18 @@ module gemm_top #(
     parameter int ROWS       = 8,
     parameter int COLS       = 8,
     parameter int PE_PIPE    = 1,
+    parameter int ACC_SEG    = 0,      // accumulator carry segments, see gemm_mac
+    parameter int MUL_CS     = 0,      // 1: multiplier without a final adder, see gemm_mac_cs
+    parameter int CPA_SEG    = 16,     // ACC_SEG > 0: segment width of the final adders
     parameter int K_MAX      = 1024,
     parameter int OUT_DEPTH  = ROWS,
     parameter int A_DEPTH    = 1024,   // words of ROWS elements
     parameter int B_DEPTH    = 1024,   // words of COLS elements
     parameter int BIAS_DEPTH = 64,     // words of COLS elements
-    parameter int DIM_W      = 16
+    parameter int DIM_W      = 16,
+    parameter int MEM_SPLIT  = 0,      // see gemm_mem: 1 = one RAM per lane
+    parameter int IN_PIPE    = 0,      // see gemm_core: extra stages in front of the array
+    parameter bit CLOCK_GATING = 0     // see gemm_core: datapath clock stopped while idle
 ) (
     input  logic        aclk,
     input  logic        aresetn,      // synchronous, active low
@@ -79,7 +85,7 @@ module gemm_top #(
     // ------------------------------------------------------------------
     logic [DIM_W-1:0] dim_m, dim_k, dim_n;
     logic             bias_en;
-    logic             start, load_a, load_b, load_bias;
+    logic             start, start_out, load_a, load_b, load_bias;
     logic             run_done, load_done, load_err;
     /* verilator lint_off UNUSED */
     logic             busy;            // visible through STATUS only
@@ -118,6 +124,7 @@ module gemm_top #(
         .n_o        (dim_n),
         .bias_en_o  (bias_en),
         .start_o    (start),
+        .start_out_o(start_out),
         .load_a_o   (load_a),
         .load_b_o   (load_b),
         .load_bias_o(load_bias),
@@ -179,7 +186,7 @@ module gemm_top #(
         .bias_lane_o (bias_wlane)
     );
 
-    gemm_mem #(.LANES(ROWS), .LANE_W(DATA_W), .DEPTH(A_DEPTH)) u_a_mem (
+    gemm_mem #(.LANES(ROWS), .LANE_W(DATA_W), .DEPTH(A_DEPTH), .SPLIT(MEM_SPLIT)) u_a_mem (
         .clk    (aclk),
         .we_i   (a_we),
         .waddr_i(a_waddr),
@@ -190,7 +197,7 @@ module gemm_top #(
         .rdata_o(a_word)
     );
 
-    gemm_mem #(.LANES(COLS), .LANE_W(DATA_W), .DEPTH(B_DEPTH)) u_b_mem (
+    gemm_mem #(.LANES(COLS), .LANE_W(DATA_W), .DEPTH(B_DEPTH), .SPLIT(MEM_SPLIT)) u_b_mem (
         .clk    (aclk),
         .we_i   (b_we),
         .waddr_i(b_waddr),
@@ -201,7 +208,7 @@ module gemm_top #(
         .rdata_o(b_word)
     );
 
-    gemm_mem #(.LANES(COLS), .LANE_W(ACC_W), .DEPTH(BIAS_DEPTH)) u_bias_mem (
+    gemm_mem #(.LANES(COLS), .LANE_W(ACC_W), .DEPTH(BIAS_DEPTH), .SPLIT(MEM_SPLIT)) u_bias_mem (
         .clk    (aclk),
         .we_i   (bias_we),
         .waddr_i(bias_waddr),
@@ -262,8 +269,13 @@ module gemm_top #(
         .ROWS     (ROWS),
         .COLS     (COLS),
         .PE_PIPE  (PE_PIPE),
+        .ACC_SEG  (ACC_SEG),
+        .MUL_CS   (MUL_CS),
+        .CPA_SEG  (CPA_SEG),
         .K_MAX    (K_MAX),
-        .OUT_DEPTH(OUT_DEPTH)
+        .OUT_DEPTH(OUT_DEPTH),
+        .IN_PIPE  (IN_PIPE),
+        .CLOCK_GATING(CLOCK_GATING)
     ) u_core (
         .clk        (aclk),
         .rst_n      (aresetn),
@@ -301,7 +313,7 @@ module gemm_top #(
     ) u_out (
         .clk      (aclk),
         .rst_n    (aresetn),
-        .start_i  (start),
+        .start_i  (start_out),
         .m_i      (dim_m),
         .n_i      (dim_n),
         .done_o   (run_done),
