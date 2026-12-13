@@ -48,6 +48,6 @@ def requant_latency(dut):
     """Cycles the output requantisation stage adds to a run (0 where absent:
     gemm_top with REQUANT = 0, or a netlist synthesised before it existed)."""
     try:
-        return 8 if int(dut.REQUANT.value) else 0
+        return 9 if int(dut.REQUANT.value) else 0
     except AttributeError:
         return 0

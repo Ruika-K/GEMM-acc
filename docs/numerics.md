@@ -148,26 +148,29 @@ TFLite outputs are ever compared bit for bit.
 |---|---|---|
 | `acc` | `ACC_W = 32`, signed; *measured* at most 0.99 M (2^19.9) | 32 |
 | `M0` | `< 2^16`, unsigned | 16 |
-| `acc * M0` | `< 2^31 * 2^16 = 2^47` in magnitude | 48, signed |
-| `p >> (S - 1)` | `< 2^47 / 2^15 = 2^32` | 33, signed |
-| the same, saturated | -2048 .. 2047 | 12 |
-| `y`, rounded | -1024 .. 1024 | 12 |
-| `y + zp_out` before the clamp | -1152 .. 1151 | 13 |
+| `acc * M0 + 2^(S-1)` | `< 2^47 + 2^46` in magnitude | 49, signed |
+| `p >> S` | `< 2^48 / 2^16 = 2^32` | 33, signed |
+| the same, saturated | -256 .. 255 | 9 |
+| `lo - zp_out`, `hi - zp_out` | -255 .. 255 | 9 |
+| the clamped value | `lo - zp_out .. hi - zp_out` | 9 |
+| `+ zp_out` | `lo .. hi` | 8 |
 
 The accumulator bound of `docs/spec.md` (26 bits for int8 and `K_MAX = 1024`)
 plus the folded zero point term (`128 * 1024 * 127 < 2^24`) and the real bias
 (4.4 k *measured*) stays below 2^26: there is no overflow to worry about in int32.
 
-Neither the rounding add nor the zero point add has to be 32 bits wide: the
-shifted value `t = p >> (S - 1)` is first saturated to -2048 .. 2047, then
-rounded, `y = (t + 1) >> 1` (section 5). That is exact because
-`|zp_out| <= 128`. If `t > 2047`, the true `y` is at least 1024, so
-`y + zp_out >= 896` and the clamp gives `hi`; the saturated `t = 2047` gives
-`y = 1024` and the clamp gives `hi` as well. If `t < -2048`, the true `y` is
-at most -1024, and the saturated `t = -2048` gives `y = -1024`
-(`floor(-2047 / 2)`); both clamp to `lo`. Any bound with that margin would do:
-saturating to -2047 instead of -2048 gives the same outputs, which the
-mutation test of the testbench confirmed (section 7).
+Nothing after the shift has to be wider than 9 bits. The clamp and the zero
+point change places:
+
+```
+clamp(y + zp, lo, hi)  ==  clamp(y, lo - zp, hi - zp) + zp
+```
+
+(adding `zp` shifts the value and both bounds alike). `lo - zp` and `hi - zp`
+lie in -255 .. 255, so the shifted value `y` can be saturated to -256 .. 255
+first: a `y` above 255 clamps to `hi - zp` as 255 does, one below -256 to
+`lo - zp` as -256 does. And the final `+ zp` can be done modulo 2^8, because
+its result lies in `lo .. hi`, inside int8.
 
 ## 5. Rounding
 
@@ -192,20 +195,24 @@ exact tie needs the low `S` bits of `acc * M0` to be exactly `2^(S-1)`: with
 `S` around 27 that is a probability of about `2^-27` per output for data that
 is not constructed for it. *Measured*: no tie in 2.56 M outputs.
 
-**In hardware**, the constant `2^(S-1)` moves with `S`. The same result
-without it:
+**In hardware**, the constant `2^(S-1)` is added in the multiplier: it is a
+17th row of the compressor tree that sums the 16 partial products of
+`acc * M0`. A tree of 16 rows and one of 17 both take 6 levels, so the row
+is free, and it saves an add after the shift. The constant depends only on
+`S`, which does not change during a run, and is registered ahead.
+
+A first version avoided the moving constant with the identity
 
 ```
 (p + 2^(S-1)) >> S  ==  ((p >> (S-1)) + 1) >> 1
 ```
 
-Proof: write `p = q 2^(S-1) + r` with `0 <= r < 2^(S-1)`. The left side is
-`floor((q+1)/2 + r/2^S)`. If `q+1` is even, `(q+1)/2` is an integer and
-`r/2^S < 1/2` does not reach the next one; if it is odd, `(q+1)/2` is a half
-and `r/2^S < 1/2` does not reach the next integer either. Both cases give
-`floor((q+1)/2)`, the right side. So: shift by `S - 1`, add 1, drop one more
-bit. With `S - 1 = 15 + (S - 16)`, the shift is a fixed 15 (wiring) and a
-variable 0 .. 31.
+(write `p = q 2^(S-1) + r` with `0 <= r < 2^(S-1)`: the left side is
+`floor((q+1)/2 + r/2^S)`, and `r/2^S < 1/2` never reaches the next integer,
+so both sides are `floor((q+1)/2)`). It is correct, and it is still checked
+by `model/test_quant.py`, but its `+ 1` is a 12-bit increment after the
+shift, and at the slow corner that increment made the slowest stage
+(section 7).
 
 **In the golden model**, `>>` on Python or numpy integers is the floor shift,
 the same as the arithmetic shift in hardware. Never `np.round` there: it
@@ -240,55 +247,69 @@ and sets `ERR`, like a bad dimension.
 * **Tile period:** the stage sits after the array and the credit loop, so
   `K + 2 ROWS - 1` is unchanged. A run gets longer by the latency of the
   stage, once per run (a few cycles), not once per tile.
-* **Pipeline** (`rtl/gemm_requant.sv`): input register; `acc * M0` as two
-  rows from a 3:2 compressor tree, over two stages; the 48-bit add of the two
-  rows; the shift; saturation and rounding; zero point and clamp; a 9-entry
-  output FIFO. Latency 8 cycles, one element per cycle (section 7 for how it
-  got there).
+* **Pipeline** (`rtl/gemm_requant.sv`): input register; `acc * M0 + 2^(S-1)`
+  as two rows from a 3:2 compressor tree, over two stages; the 49-bit add of
+  the two rows; the shift by `S`; saturation to 9 bits; the clamp to
+  `lo - zp .. hi - zp`; `+ zp` in 8 bits; a 10-entry output FIFO. Latency
+  9 cycles, one element per cycle (section 7 for how it got there).
 
 ## 7. Implementation and verification
 
 **Bit accuracy.** `model/quant.py` is the reference: integer numpy, `>>` for
 the floor shift, no `np.round` on any output. `model/test_quant.py` checks
-the RTL's way of computing it (16 partial products, fixed plus variable
-shift, 12-bit saturation, `(t + 1) >> 1`, zero point, clamp) against the
+the RTL's way of computing it (16 partial products and the rounding row,
+fixed plus variable shift, 9-bit saturation, clamp to `lo - zp .. hi - zp`,
+`+ zp` modulo 2^8) against the
 reference on 2358 edge cases, among them 504 exact ties covering every `S`
 from 16 to 47, and on 200 000 random cases. The same edge cases and ties, and
 random cases under stalls, run through `gemm_requant` in simulation
 (`tb/test_gemm_requant.py`), for `ACC_W` = 32 and 20.
 
-**The tests catch errors.** Four deliberate changes to the RTL, each run
-against the testbench: rounding without the `+ 1`, the upper saturation bound
-at 255 instead of 2047, the variable shift off by one, and the zero point
-subtracted instead of added. Every one failed the edge and random tests. One
-more change, the lower saturation bound at -2047 instead of -2048, passed, as
-section 4 says it must: the outputs are the same.
+**The tests catch errors.** Deliberate changes to the RTL, each run against
+the testbench. In the first version: rounding without the `+ 1`, the upper
+saturation bound at 255 instead of 2047, the variable shift off by one, and
+the zero point subtracted instead of added. In the present one: no rounding
+row, `lo + zp` instead of `lo - zp`, and the saturation looking at one bit
+too few. Every one failed the edge and random tests. One more change in the
+first version, the lower saturation bound at -2047 instead of -2048, passed,
+as it must: with that margin the outputs are the same.
 
 **Timing before layout.** `syn/asic/run.py requant`: the stage alone,
 mapped like the chip (ABC script `ABC_DELAY`, 3 ns target at the typical
 corner), timed with OpenSTA.
 
-| Version | Slow corner | Typical corner |
-|---|---|---|
-| whole compressor tree in one stage, enables on every register | 117 MHz (8.29 ns) | 242 MHz |
-| tree over two stages, no enables after the input register | pending | pending |
+| Version | Latency | Slow corner | Typical corner | Area |
+|---|---|---|---|---|
+| 1: whole compressor tree in one stage, enables on every register | 7 | 117 MHz | 242 MHz | 63 200 um2 |
+| 2: tree over two stages, no enables after the input register | 8 | 131 MHz | 281 MHz | 66 500 um2 |
+| 3: rounding row in the tree, clamp before the zero point | 9 | pending | pending | pending |
 
-The slowest path of the first version ran from the input register through
-the whole tree into the register of its two rows: 0.73 ns clock to output,
-0.64 ns for the fanout of one bit of acc to its 16 partial products, about
-1 ns per level of the tree (two 4-input ORs of 1.5 ns each among them), and
-0.53 ns for the enable multiplexer of the register. A level per nanosecond
-matches the PE: its multiplier tree of 4 levels plus the accumulate stage
-makes 179 MHz at the slow corner before layout (`mac_m4`). The stage
-therefore got a register in the middle of the tree (16 -> 6 rows, then
-6 -> 2), and its data registers after the input register load every cycle
-instead of under an enable.
+The slowest path of version 1 ran from the input register through the whole
+tree into the register of its two rows: 0.73 ns clock to output, 0.64 ns
+for the fanout of one bit of acc to its 16 partial products, about 1 ns per
+level of the tree (two 4-input ORs of 1.5 ns each among them), and 0.53 ns
+for the enable multiplexer of the register. A level per nanosecond matches
+the PE: its multiplier tree of 4 levels plus the accumulate stage makes
+179 MHz at the slow corner before layout (`mac_m4`). Version 2 therefore got
+a register in the middle of the tree, and its data registers after the
+input register load every cycle instead of under an enable.
+
+In version 2 the tree was no longer the problem (both halves 189 - 218 MHz,
+the 48-bit add 168 MHz, the shift 267 MHz). The two slowest stages were the
+small ones at the end: the saturation with the 12-bit `+ 1` of the rounding
+(131 MHz) and the 13-bit add of the zero point followed by two comparisons
+(142 MHz). Carry chains of 12 and 13 bits after a multiplexer, in a flow
+that maps them to ripple chains (the same effect as in the control logic,
+`docs/results.md`), at a corner where a 4-input OR takes 1.5 ns. Version 3
+removes both chains instead of adding stages for them: the rounding
+constant goes into the tree, and the clamp moves in front of the zero point
+(sections 4 and 5), which leaves a 9-bit comparison and an 8-bit add.
 
 `syn/asic/stage_slack.py requant` lists the worst slack into every register
 of the stage, by name, so that the next slowest stage shows at once.
 
 An estimate made here before the first run, with Yosys and ABC at the
-typical corner only and no static timing analysis, had the first version at
+typical corner only and no static timing analysis, had version 1 at
 about 4.5 ns at the slow corner. It was off by almost a factor of two: it
 left out the clock-to-output and setup times, the fanout of acc, and the
 enable multiplexers, and assumed a typical-to-slow factor from the whole
@@ -303,13 +324,14 @@ chip. Two things from it still hold:
   chip flow knows this effect (`ABC_DELAY` in `syn/asic/run.py`, for the
   control logic), and the stage is synthesised with that script.
 
-**Area.** 45 100 um2 before layout (12.0 kGE), mapped like the chip at the
-typical corner; the output FIFO with its head register is 13 100 um2 of it
-(29 %), and the 160 pass-through flip-flops are 3 - 5 k (by cell area). The
-chip's standard cells take 0.42 mm2; the stage adds about 11 % to them.
+**Area.** In the table, from `syn/asic/run.py`, before layout. Version 2
+has 977 flip-flops, a third of them the middle of the tree (6 rows of 48
+bits); the chip's standard cells take 0.42 mm2, so the stage adds about
+16 % to them. An estimate made here with Yosys alone (45 100 um2 for a
+version close to 1) was a third too low.
 
-**Cycles.** A run takes 8 cycles more than before, once (`throughput` test:
-`529 = 16 x 31 + 33` cycles with the stage, `521 = 16 x 31 + 25` without, for
+**Cycles.** A run takes 9 cycles more than before, once (`throughput` test:
+`530 = 16 x 31 + 34` cycles with the stage, `521 = 16 x 31 + 25` without, for
 16 tiles of a 4 x 4 array). The tile period, 31 cycles there, is the same.
 
 ## 8. Open points

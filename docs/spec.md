@@ -262,26 +262,30 @@ which gives one beat per cycle without an extra skid buffer.
 
 `gemm_requant` sits on the element stream after `gemm_out`, outside the core:
 the tile period and the credit loop of the core are not affected, and a run
-gets longer by its latency, 8 cycles, once.
+gets longer by its latency, 9 cycles, once.
 
 ```
   0  input register
-  1  16 partial products of acc * M0, 3:2 compressor tree to 6 rows
+  1  16 partial products of acc * M0 and 2^(S-1), 3:2 compressor tree to 6 rows
   2  the rest of the tree, to 2 rows
-  3  the add of the two rows: 48 bits
-  4  >> (S - 1): a fixed 15, then 0 .. 31
-  5  saturate to 12 bits, + 1, >> 1               (round half up)
-  6  + ZP_OUT, clamp to LO .. HI
-     output FIFO, 9 entries
+  3  the add of the two rows: acc * M0 + 2^(S-1), 49 bits    (round half up)
+  4  >> S: a fixed 16, then 0 .. 31
+  5  saturate to 9 bits
+  6  clamp to LO - ZP_OUT .. HI - ZP_OUT
+  7  + ZP_OUT, 8 bits
+     output FIFO, 10 entries
 ```
 
 * One element per cycle, one multiplier. The pipeline never stalls: like the
   core, the stage accepts an element only when its output FIFO is sure to
   have room for it, so its ready is a register. `gemm_out` pops the core's
   output FIFO with that ready, and that pop is the slowest path of the chip.
-* The rounding constant `2^(S-1)` is not needed: `(p + 2^(S-1)) >> S ==
-  ((p >> (S-1)) + 1) >> 1`. The saturation before the rounding add is exact
-  for any `|ZP_OUT| <= 128`. Both are proved in [numerics.md](numerics.md).
+* The rounding constant `2^(S-1)` is a 17th row of the multiplier's
+  compressor tree, and the clamp comes before the zero point:
+  `clamp(y + zp, lo, hi) == clamp(y, lo - zp, hi - zp) + zp`. The constants
+  depend only on the configuration and are registered ahead; no stage has a
+  carry chain longer than 9 bits after the 49-bit add. The 9-bit saturation
+  and the 8-bit add are exact; see [numerics.md](numerics.md).
 * The multiplier is a compressor tree and one add, like `gemm_mac_cs`: Yosys'
   Booth multiplier ends in a ripple-carry adder.
 * With `REQ_EN` off, the int32 values pass through with the same latency.

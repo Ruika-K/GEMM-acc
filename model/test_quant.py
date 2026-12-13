@@ -17,16 +17,18 @@ def rtl_requant(acc, m0, s, zp, lo, hi):
 
     Each line is one piece of the hardware; the test below checks that the
     pieces together are exactly `requant`."""
-    pp_lo = acc * (m0 & 0xFF)                       # stage 1: two 32 x 8 products
-    pp_hi = acc * (m0 >> 8)
-    p = pp_lo + (pp_hi << 8)                        # stage 2: 48 bits
-    assert -(1 << 47) <= p < (1 << 47)
-    t = (p >> 15) >> (s - 16)                       # stage 3: fixed 15, then 0 .. 31
+    rnd = 1 << (s - 1)                              # from S, registered ahead
+    lo_m, hi_m = lo - zp, hi - zp                   # from QOUT, registered ahead
+    # stages 1 - 3: 16 partial products and the rounding constant as a 17th
+    # row, compressor tree, one add; 49 bits
+    p = sum(acc << i for i in range(16) if m0 >> i & 1) + rnd
+    assert -(1 << 48) <= p < (1 << 48)
+    t = (p >> 16) >> (s - 16)                       # stage 4: fixed 16, then 0 .. 31
     assert -(1 << 32) <= t < (1 << 32)              # 33 bits
-    t12 = min(max(t, -2048), 2047)                  # stage 4: saturate, then round
-    y = (t12 + 1) >> 1                              # -1024 .. 1024: 12 bits
-    v = y + zp                                      # stage 5: zero point, clamp
-    return min(max(v, lo), hi)
+    y9 = min(max(t, -256), 255)                     # stage 5: saturate to 9 bits
+    c = min(max(y9, lo_m), hi_m)                    # stage 6: clamp(y, lo - zp, hi - zp)
+    out = ((c + zp + 128) & 0xFF) - 128             # stage 7: + zp, in 8 bits
+    return out
 
 
 def golden(acc, m0, s, zp, lo, hi):
