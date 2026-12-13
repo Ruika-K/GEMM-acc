@@ -534,6 +534,7 @@ def main():
             sys.exit(f"unknown job {n}")
     threads = args.threads or max(1, (os.cpu_count() or 4) // args.jobs)
     lock = threading.Lock()
+    failed = []
 
     def one(n):
         try:
@@ -541,6 +542,7 @@ def main():
             row = parse(n, all_jobs[n], runtime)
         except Exception as e:  # keep going with the other jobs
             print(f"{n}: FAILED ({e}), see {dirs(n, all_jobs[n])[1]}", flush=True)
+            failed.append(n)
             return
         print(f"{n}: die {row['die_um2']} um2, util {row['util_pct']}%, "
               f"tt {row['fmax_tt_mhz']} / ss {row['fmax_ss_mhz']} MHz, "
@@ -554,6 +556,10 @@ def main():
 
     with ThreadPoolExecutor(args.jobs) as pool:
         list(pool.map(one, names))
+    # A non-zero exit status, so that a chain of commands (pnr.py && gls.py)
+    # stops instead of going on with the layout of an earlier run.
+    if failed:
+        sys.exit(f"failed: {' '.join(failed)}")
 
 
 if __name__ == "__main__":
