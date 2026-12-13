@@ -130,9 +130,11 @@ def jobs():
         "cpa": dict(top="gemm_cpa", sources=CPA, params={}),
         "cpa_m": dict(top="gemm_cpa", sources=CPA, params={"SEG": CPA_SEG_MUL}, period=PERIOD_MUL),
         # The output requantisation stage on its own, mapped like the chip
-        # it goes into (abc="delay"): its pipeline is cut for the 5 ns of
-        # the chip (docs/numerics.md, section 6).
-        "requant": dict(top="gemm_requant", sources=REQUANT, params={}, abc="delay"),
+        # it goes into (chip_8_m4: abc="delay", the 3 ns target of the
+        # MUL_CS variants; with the default 5 ns ABC stopped at 4.1 ns typical
+        # and the slow corner came out at 117 MHz).
+        "requant": dict(top="gemm_requant", sources=REQUANT, params={}, abc="delay",
+                        period=PERIOD_MUL),
     }
     for seg in SEGS:
         out[f"mac_s{seg}"] = dict(top="gemm_mac", sources=MAC, params={"ACC_SEG": seg},
