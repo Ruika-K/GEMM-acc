@@ -13,11 +13,13 @@
 // Pipeline, one element per cycle:
 //
 //   0  input register
-//   1  acc * M0 in carry-save form: 16 partial products, 3:2 compressor tree
-//   2  the carry-propagate add of the two rows: acc * M0, 48 bits
-//   3  shift right by S - 1 = 15 + (S - 16): fixed 15, then 0 .. 31
-//   4  saturate to 12 bits, + 1, >> 1: the rounded y, -1024 .. 1024
-//   5  + zp, clamp to lo .. hi
+//   1  16 partial products of acc * M0, levels 1 - 3 of a 3:2 compressor
+//      tree: 16 -> 11 -> 8 -> 6 rows
+//   2  levels 4 - 6: 6 -> 4 -> 3 -> 2 rows (carry-save form of acc * M0)
+//   3  the carry-propagate add of the two rows: acc * M0, 48 bits
+//   4  shift right by S - 1 = 15 + (S - 16): fixed 15, then 0 .. 31
+//   5  saturate to 12 bits, + 1, >> 1: the rounded y, -1024 .. 1024
+//   6  + zp, clamp to lo .. hi
 //
 // then an output FIFO. Steps 3 and 4 use
 //
@@ -30,13 +32,19 @@
 // against the reference.
 //
 // The multiplier is built like the one of gemm_mac_cs, for the same reason:
-// Yosys' Booth multiplier ends in a ripple-carry adder. With two 32 x 8 Booth
-// products in stage 1 the stage took 3.4 ns at the typical corner in a quick
-// synthesis, against 2.1 - 2.3 ns for this version (docs/numerics.md,
-// section 7). Here the tree leaves two rows, and their sum is a plain "+",
-// which the synthesis maps to a parallel-prefix adder. The rows are the sign-extended acc shifted by i,
-// where bit i of M0 is set; everything is modulo 2^48, which is exact
-// because the product fits in 48 bits.
+// Yosys' Booth multiplier ends in a ripple-carry adder. Here the tree leaves
+// two rows, and their sum is a plain "+", which the synthesis maps to a
+// parallel-prefix adder. The rows are the sign-extended acc shifted by i,
+// where bit i of M0 is set; everything is modulo 2^48, which is exact because
+// the product fits in 48 bits. At the slow corner a level of the tree takes
+// about 1 ns: the whole tree in one stage was a path of 8.3 ns before layout
+// (docs/numerics.md, section 7), so it is split over two stages.
+//
+// Only the input register and the valid bits load under an enable. The data
+// registers after it load every cycle: the enable multiplexer was 0.5 ns of
+// every stage at the slow corner, and with the input register holding its
+// value, the stages behind it see the same inputs and load the same values
+// while nothing arrives.
 //
 // Flow control: the pipeline never stalls. Like gemm_core, the stage counts
 // credits for its output FIFO: an element is accepted only if the FIFO will
@@ -73,10 +81,10 @@ module gemm_requant #(
     output logic                    m_last_o
 );
 
-    localparam int STAGES = 6;
-    // Accepted in cycle c, an element is in stage 5 in cycle c + 5, in the
-    // head of the FIFO in c + 7 and popped there at the earliest: it holds
-    // its credit for 8 cycles, so 8 credits sustain one element per cycle.
+    localparam int STAGES = 7;
+    // Accepted in cycle c, an element is in stage 6 in cycle c + 6, in the
+    // head of the FIFO in c + 8 and popped there at the earliest: it holds
+    // its credit for 9 cycles, so 9 credits sustain one element per cycle.
     localparam int DEPTH  = STAGES + 2;
     localparam int CW     = $clog2(DEPTH + 1);
     localparam int M0_W   = 16;
@@ -139,7 +147,7 @@ module gemm_requant #(
         if (accept) acc0_q <= s_data_i;
     end
 
-    // Stage 1: partial products and compressor tree
+    // Stages 1 and 2: partial products and compressor tree
     function automatic integer rows_at(input integer level);
         integer n, l;
         begin
@@ -163,10 +171,16 @@ module gemm_requant #(
     endfunction
 
     localparam int LEVELS = tree_levels(M0_W);       // 16 rows: 6 levels
+    localparam int SPLIT  = LEVELS / 2;              // register after level 3
+    localparam int MID    = rows_at(SPLIT);          // 6 rows there
 
-    // row[l][r]: row r at the input of level l (see gemm_mac_cs)
+    // row[l][r]: row r at the output of level l - 1 (row[0]: partial
+    // products); lin[l][r]: the input of level l, which is row[l] except at
+    // the pipeline register (see gemm_mac_cs for the tree itself).
     /* verilator lint_off UNOPTFLAT */
     logic [PW-1:0] row [0:LEVELS][0:M0_W-1];
+    logic [PW-1:0] lin [0:LEVELS-1][0:M0_W-1];
+    logic [PW-1:0] mid_q [0:MID-1];
     logic [PW-1:0] acc_ext;
     assign acc_ext = PW'(acc0_q);                      // sign extended
 
@@ -177,11 +191,19 @@ module gemm_requant #(
     for (genvar l = 0; l < LEVELS; l++) begin : g_level
         localparam int N = rows_at(l);
 
+        for (genvar r = 0; r < M0_W; r++) begin : g_in
+            if (l == SPLIT && r < MID) begin : g_reg
+                assign lin[l][r] = mid_q[r];
+            end else begin : g_wire
+                assign lin[l][r] = row[l][r];
+            end
+        end
+
         for (genvar t = 0; t < N / 3; t++) begin : g_csa
             logic [PW-1:0] x, y, z;
-            assign x = row[l][3*t];
-            assign y = row[l][3*t+1];
-            assign z = row[l][3*t+2];
+            assign x = lin[l][3*t];
+            assign y = lin[l][3*t+1];
+            assign z = lin[l][3*t+2];
             assign row[l+1][2*t]   = x ^ y ^ z;
             // Modulo 2^PW: the carry out of the top bit is dropped.
             assign row[l+1][2*t+1] = {(x[PW-2:0] & y[PW-2:0]) | (x[PW-2:0] & z[PW-2:0])
@@ -189,7 +211,7 @@ module gemm_requant #(
         end
 
         for (genvar t = 0; t < N % 3; t++) begin : g_pass
-            assign row[l+1][2*(N/3) + t] = row[l][3*(N/3) + t];
+            assign row[l+1][2*(N/3) + t] = lin[l][3*(N/3) + t];
         end
 
         for (genvar t = 2 * (N / 3) + (N % 3); t < M0_W; t++) begin : g_unused
@@ -198,50 +220,49 @@ module gemm_requant #(
     end
     /* verilator lint_on UNOPTFLAT */
 
-    logic [PW-1:0] sum1_q, carry1_q;
+    logic [PW-1:0] sum2_q, carry2_q;
     always_ff @(posedge clk) begin
-        if (v_q[0]) begin
-            sum1_q   <= row[LEVELS][0];
-            carry1_q <= row[LEVELS][1];
-        end
+        for (int r = 0; r < MID; r++) mid_q[r] <= row[SPLIT][r];   // stage 1
+        sum2_q   <= row[LEVELS][0];                                // stage 2
+        carry2_q <= row[LEVELS][1];
     end
 
-    // Stage 2: acc * M0
-    logic signed [PW-1:0] p2_q;
+    // Stage 3: acc * M0
+    logic signed [PW-1:0] p3_q;
     always_ff @(posedge clk) begin
-        if (v_q[1]) p2_q <= sum1_q + carry1_q;
+        p3_q <= sum2_q + carry2_q;
     end
 
-    // Stage 3: shift by S - 1
-    logic signed [TW-1:0] p_fix, t3_q;
+    // Stage 4: shift by S - 1
+    logic signed [TW-1:0] p_fix, t4_q;
     logic        [4:0]    sh;
-    assign p_fix = TW'(p2_q >>> 15);
+    assign p_fix = TW'(p3_q >>> 15);
     assign sh    = 5'(s_i - 6'd16);
     always_ff @(posedge clk) begin
-        if (v_q[2]) t3_q <= p_fix >>> sh;
+        t4_q <= p_fix >>> sh;
     end
 
-    // Stage 4: saturate to 12 bits, round
+    // Stage 5: saturate to 12 bits, round
     logic signed [11:0] t12;
     /* verilator lint_off UNUSEDSIGNAL */
     logic signed [12:0] t12_inc;          // bit 0 is dropped: the >> 1
     /* verilator lint_on UNUSEDSIGNAL */
-    logic signed [11:0] y4_q;
+    logic signed [11:0] y5_q;
     logic               t_fits;
-    assign t_fits  = (t3_q[TW-1:11] == '0) || (t3_q[TW-1:11] == '1);
-    assign t12     = t_fits ? t3_q[11:0] : (t3_q[TW-1] ? 12'sh800 : 12'sh7FF);
+    assign t_fits  = (t4_q[TW-1:11] == '0) || (t4_q[TW-1:11] == '1);
+    assign t12     = t_fits ? t4_q[11:0] : (t4_q[TW-1] ? 12'sh800 : 12'sh7FF);
     assign t12_inc = 13'(t12) + 13'sd1;
     always_ff @(posedge clk) begin
-        if (v_q[3]) y4_q <= t12_inc[12:1];
+        y5_q <= t12_inc[12:1];
     end
 
-    // Stage 5: zero point, clamp
-    logic signed [12:0] v5;
-    logic signed [7:0]  out5, out5_q;
-    assign v5   = 13'(y4_q) + 13'(zp_i);
-    assign out5 = (v5 < 13'(lo_i)) ? lo_i : (v5 > 13'(hi_i)) ? hi_i : v5[7:0];
+    // Stage 6: zero point, clamp
+    logic signed [12:0] v6;
+    logic signed [7:0]  out6, out6_q;
+    assign v6   = 13'(y5_q) + 13'(zp_i);
+    assign out6 = (v6 < 13'(lo_i)) ? lo_i : (v6 > 13'(hi_i)) ? hi_i : v6[7:0];
     always_ff @(posedge clk) begin
-        if (v_q[4]) out5_q <= out5;
+        out6_q <= out6;
     end
 
     // The pass-through: the input value follows the pipeline, only while
@@ -261,7 +282,7 @@ module gemm_requant #(
     // ------------------------------------------------------------------
     logic [AXIS_W:0] fifo_in, fifo_out;
     assign fifo_in = {last_q[STAGES-1],
-                      en_i ? AXIS_W'(out5_q) : AXIS_W'(acc_q[STAGES-1])};
+                      en_i ? AXIS_W'(out6_q) : AXIS_W'(acc_q[STAGES-1])};
 
     gemm_fifo #(.WIDTH(AXIS_W + 1), .DEPTH(DEPTH)) u_fifo (
         .clk    (clk),

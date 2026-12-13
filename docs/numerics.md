@@ -241,12 +241,10 @@ and sets `ERR`, like a bad dimension.
   `K + 2 ROWS - 1` is unchanged. A run gets longer by the latency of the
   stage, once per run (a few cycles), not once per tile.
 * **Pipeline** (`rtl/gemm_requant.sv`): input register; `acc * M0` as two
-  rows from a 3:2 compressor tree; the 48-bit add of the two rows; the shift;
-  saturation and rounding; zero point and clamp; an 8-entry output FIFO.
-  Latency 7 cycles, one element per cycle. The multiplier was two 32 x 8
-  products at first (Yosys' Booth multipliers); their final adders map to
-  ripple carry chains, and the compressor tree with one add is faster
-  (section 7).
+  rows from a 3:2 compressor tree, over two stages; the 48-bit add of the two
+  rows; the shift; saturation and rounding; zero point and clamp; a 9-entry
+  output FIFO. Latency 8 cycles, one element per cycle (section 7 for how it
+  got there).
 
 ## 7. Implementation and verification
 
@@ -266,36 +264,52 @@ subtracted instead of added. Every one failed the edge and random tests. One
 more change, the lower saturation bound at -2047 instead of -2048, passed, as
 section 4 says it must: the outputs are the same.
 
-**Timing before layout (an estimate).** The stage alone, mapped with Yosys
-0.71 and ABC on the typical-corner library, longest path between registers:
+**Timing before layout.** `syn/asic/run.py requant`: the stage alone,
+mapped like the chip (ABC script `ABC_DELAY`, 3 ns target at the typical
+corner), timed with OpenSTA.
 
-| Multiplier | Typical corner |
-|---|---|
-| two 32 x 8 Booth products, added in the next stage | 3.44 ns |
-| compressor tree, one 48-bit add in the next stage | 2.05 - 2.28 ns |
+| Version | Slow corner | Typical corner |
+|---|---|---|
+| whole compressor tree in one stage, enables on every register | 117 MHz (8.29 ns) | 242 MHz |
+| tree over two stages, no enables after the input register | pending | pending |
 
-The chip runs at 377 MHz typical and 197 MHz slow, a factor of 1.9: the
-tree version comes to about 4.0 - 4.4 ns at the slow corner before the
-flip-flops' own times, inside the 5 ns but not by much; the Booth version
-would not fit. The real number comes from `syn/asic/run.py requant` and,
-once it is in the chip, from place and route at the slow corner. Two things
-learnt on the way:
+The slowest path of the first version ran from the input register through
+the whole tree into the register of its two rows: 0.73 ns clock to output,
+0.64 ns for the fanout of one bit of acc to its 16 partial products, about
+1 ns per level of the tree (two 4-input ORs of 1.5 ns each among them), and
+0.53 ns for the enable multiplexer of the register. A level per nanosecond
+matches the PE: its multiplier tree of 4 levels plus the accumulate stage
+makes 179 MHz at the slow corner before layout (`mac_m4`). The stage
+therefore got a register in the middle of the tree (16 -> 6 rows, then
+6 -> 2), and its data registers after the input register load every cycle
+instead of under an enable.
 
+`syn/asic/stage_slack.py requant` lists the worst slack into every register
+of the stage, by name, so that the next slowest stage shows at once.
+
+An estimate made here before the first run, with Yosys and ABC at the
+typical corner only and no static timing analysis, had the first version at
+about 4.5 ns at the slow corner. It was off by almost a factor of two: it
+left out the clock-to-output and setup times, the fanout of acc, and the
+enable multiplexers, and assumed a typical-to-slow factor from the whole
+chip. Two things from it still hold:
+
+* The Booth version (two 32 x 8 products) came out at 3.44 ns at the
+  typical corner against 2.05 - 2.28 ns for the compressor tree, with the
+  same flow: its final adders are ripple-carry chains.
 * A lone 48-bit add took 4.78 ns with Yosys' `synth` as is and 1.86 ns with
   `synth -noabc`: the quick ABC pass at the end of `synth` turns the Sklansky
   prefix tree back into a ripple chain before the mapping for delay. The
   chip flow knows this effect (`ABC_DELAY` in `syn/asic/run.py`, for the
   control logic), and the stage is synthesised with that script.
-* With removing any one stage the longest path stays at 2.0 - 2.2 ns: no
-  single stage limits it.
 
 **Area.** 45 100 um2 before layout (12.0 kGE), mapped like the chip at the
 typical corner; the output FIFO with its head register is 13 100 um2 of it
 (29 %), and the 160 pass-through flip-flops are 3 - 5 k (by cell area). The
 chip's standard cells take 0.42 mm2; the stage adds about 11 % to them.
 
-**Cycles.** A run takes 7 cycles more than before, once (`throughput` test:
-`528 = 16 x 31 + 32` cycles with the stage, `521 = 16 x 31 + 25` without, for
+**Cycles.** A run takes 8 cycles more than before, once (`throughput` test:
+`529 = 16 x 31 + 33` cycles with the stage, `521 = 16 x 31 + 25` without, for
 16 tiles of a 4 x 4 array). The tile period, 31 cycles there, is the same.
 
 ## 8. Open points

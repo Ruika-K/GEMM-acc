@@ -262,16 +262,17 @@ which gives one beat per cycle without an extra skid buffer.
 
 `gemm_requant` sits on the element stream after `gemm_out`, outside the core:
 the tile period and the credit loop of the core are not affected, and a run
-gets longer by its latency, 7 cycles, once.
+gets longer by its latency, 8 cycles, once.
 
 ```
   0  input register
-  1  acc * M0 as two rows: 16 partial products, 3:2 compressor tree
-  2  the add of the two rows: 48 bits
-  3  >> (S - 1): a fixed 15, then 0 .. 31
-  4  saturate to 12 bits, + 1, >> 1               (round half up)
-  5  + ZP_OUT, clamp to LO .. HI
-     output FIFO, 8 entries
+  1  16 partial products of acc * M0, 3:2 compressor tree to 6 rows
+  2  the rest of the tree, to 2 rows
+  3  the add of the two rows: 48 bits
+  4  >> (S - 1): a fixed 15, then 0 .. 31
+  5  saturate to 12 bits, + 1, >> 1               (round half up)
+  6  + ZP_OUT, clamp to LO .. HI
+     output FIFO, 9 entries
 ```
 
 * One element per cycle, one multiplier. The pipeline never stalls: like the
