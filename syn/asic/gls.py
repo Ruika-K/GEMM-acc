@@ -248,7 +248,7 @@ def chip(job, init, test_module="test_gemm_top", testcase=None, plusargs=()):
     netlist and the OpenRAM simulation models of the SRAM macros, driven by
     tb/test_gemm_top.py (default parameters: 8 x 8, 1024-word memories), or
     by another test module (power.py: tb/test_gemm_power.py)."""
-    variant = job[len("chip_8"):]
+    variant = re.sub(r"_base$", "", job[len("chip_8"):])   # chip_8_m4_base: the m4 PE
     asic = ROOT / "syn" / "build" / "asic"
     netlists = [asic / job / "pnr" / "gemm_top.pnr.v", asic / f"pe{variant}" / "macro" / "gemm_pe.pnr.v"]
     for netlist in netlists:

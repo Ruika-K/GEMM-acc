@@ -175,6 +175,13 @@ def jobs():
         out[f"chip_8{sfx}"] = dict(top="gemm_top", sources=chip_src,
                                    params={**size, "IN_PIPE": 1, "CLOCK_GATING": 1},
                                    clock="aclk", abc="delay", libs=SRAM_LIBS, **kw)
+        if sfx == "_m4":
+            # The chip without the output requantisation (REQUANT = 0), as a
+            # baseline built with the same tools.
+            out[f"chip_8{sfx}_base"] = dict(top="gemm_top", sources=chip_src,
+                                            params={**size, "IN_PIPE": 1, "CLOCK_GATING": 1,
+                                                    "REQUANT": 0},
+                                            clock="aclk", abc="delay", libs=SRAM_LIBS, **kw)
 
     size = {"ROWS": 8, "COLS": 8}
     out["pe_nopipe"] = dict(top="gemm_pe", sources=PE, params={"PE_PIPE": 0},

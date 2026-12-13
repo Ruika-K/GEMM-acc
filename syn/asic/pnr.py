@@ -172,6 +172,8 @@ def jobs():
         # The complete chip: PE macros, SRAM macros, the rest in standard cells.
         out[f"chip_8{sfx}"] = dict(top="gemm_top", design=f"chip_8{sfx}", util=50, period=period,
                                    hier=f"pe{sfx}_macro", rows=8, cols=8, chip=True, pins="")
+        if sfx == "_m4":        # without the requantisation stage, see run.py
+            out[f"chip_8{sfx}_base"] = dict(out[f"chip_8{sfx}"], design=f"chip_8{sfx}_base")
     return out
 
 
