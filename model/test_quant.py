@@ -17,18 +17,34 @@ def rtl_requant(acc, m0, s, zp, lo, hi):
 
     Each line is one piece of the hardware; the test below checks that the
     pieces together are exactly `requant`."""
+    pw = 49
     rnd = 1 << (s - 1)                              # from S, registered ahead
     lo_m, hi_m = lo - zp, hi - zp                   # from QOUT, registered ahead
-    # stages 1 - 3: 16 partial products and the rounding constant as a 17th
-    # row, compressor tree, one add; 49 bits
-    p = sum(acc << i for i in range(16) if m0 >> i & 1) + rnd
-    assert -(1 << 48) <= p < (1 << 48)
-    t = (p >> 16) >> (s - 16)                       # stage 4: fixed 16, then 0 .. 31
-    assert -(1 << 32) <= t < (1 << 32)              # 33 bits
-    y9 = min(max(t, -256), 255)                     # stage 5: saturate to 9 bits
-    c = min(max(y9, lo_m), hi_m)                    # stage 6: clamp(y, lo - zp, hi - zp)
-    out = ((c + zp + 128) & 0xFF) - 128             # stage 7: + zp, in 8 bits
-    return out
+    # stages 1 - 2: 16 partial products and the rounding constant as a 17th
+    # row, compressor tree; the two rows are only known modulo 2^49
+    rows = [(acc << i) % (1 << pw) for i in range(16) if m0 >> i & 1] + [rnd]
+    total = sum(rows) % (1 << pw)
+    sum_row = random.Random(acc ^ m0 ^ s).randrange(1 << pw)   # any split of
+    carry_row = (total - sum_row) % (1 << pw)                  # the same sum
+    # stage 3: low 24 bits, carry out; stage 4: high 25 bits plus that carry
+    lo24 = (sum_row % (1 << 24)) + (carry_row % (1 << 24))
+    c24, p_lo = lo24 >> 24, (lo24 % (1 << 24)) >> 16
+    p_hi = ((sum_row >> 24) + (carry_row >> 24) + c24) % (1 << (pw - 24))
+    p16 = (p_hi << 8) | p_lo                        # p >> 16, 33 bits, unsigned
+    p16 -= (1 << 33) if p16 >> 32 else 0            # as a signed value
+    assert p16 == (acc * m0 + rnd) >> 16
+    t = p16 >> (s - 16)                             # stage 5: shift by S - 16
+    # stage 6: all-zero / all-one flags of 4-bit groups of t[32:8];
+    # stage 7: combine them, saturate to 9 bits
+    hi_bits = (t % (1 << 33)) >> 8
+    groups = [(hi_bits >> (4 * g)) % (1 << min(4, 25 - 4 * g)) for g in range(7)]
+    zero = all(v == 0 for v in groups)
+    one = all(v == (1 << min(4, 25 - 4 * g)) - 1 for g, v in enumerate(groups))
+    sign = (t % (1 << 33)) >> 32
+    y = (t % (1 << 9)) - ((1 << 9) if (t >> 8) & 1 else 0) if (zero or one) else (-256 if sign else 255)
+    lt, gt = y < lo_m, y > hi_m                     # stage 8: comparisons only
+    # stage 9: + zp in 8 bits, then the clamp chooses
+    return lo if lt else hi if gt else ((y + zp + 128) & 0xFF) - 128
 
 
 def golden(acc, m0, s, zp, lo, hi):

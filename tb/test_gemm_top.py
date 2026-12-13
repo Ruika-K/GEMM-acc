@@ -303,7 +303,7 @@ async def throughput(dut):
         # final adders at the north edge when carries are saved, plus the
         # extra stages in front of the array and the requantisation stage.
         bound = (p.rows * p.cols + p.rows + 8 + cpa_latency(dut) + in_pipe(dut)
-                 + requant_latency(dut))
+                 + requant_latency(dut, enabled=False))
         assert overhead <= bound, f"overhead {overhead} > {bound}"
 
 
@@ -424,8 +424,8 @@ async def requant_registers(dut):
 @cocotb.test()
 async def requant_runs(dut):
     """Random shapes and parameters, with and without ReLU and bias; the same
-    run again right after TLAST; and the same run with REQ_EN off takes the
-    same number of cycles (the stage has one latency for both)."""
+    run again right after TLAST; and the same run with REQ_EN off differs
+    only by the difference of the two latencies of the stage."""
     if not has_requant(dut):
         return
     p, rng, host = await setup(dut, SEED + 21)
@@ -441,7 +441,9 @@ async def requant_runs(dut):
         got2, cycles2 = await with_timeout(host.run(m, n), 60000 * CLK_NS, "ns")
         assert np.array_equal(got2, got) and cycles2 == cycles
         cycles_int32 = await check(host, a, b, bias)
-        assert cycles_int32 == cycles, f"cycles with REQ_EN {cycles}, without {cycles_int32}"
+        diff = requant_latency(dut) - requant_latency(dut, enabled=False)
+        assert cycles - cycles_int32 == diff, \
+            f"cycles with REQ_EN {cycles}, without {cycles_int32}, expected a difference of {diff}"
     dut._log.info("%d outputs inside lo .. hi, %d clamped", inside, clamped)
     assert inside > clamped > 0, "the runs do not exercise both rounding and clamping"
 

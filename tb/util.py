@@ -44,10 +44,13 @@ def cpa_latency(dut):
     return -(-acc_w // int(dut.CPA_SEG.value))
 
 
-def requant_latency(dut):
+def requant_latency(dut, enabled=True):
     """Cycles the output requantisation stage adds to a run (0 where absent:
-    gemm_top with REQUANT = 0, or a netlist synthesised before it existed)."""
+    gemm_top with REQUANT = 0, or a netlist synthesised before it existed).
+    With CFG.REQ_EN off, the int32 results only pass its input register and
+    output FIFO."""
     try:
-        return 9 if int(dut.REQUANT.value) else 0
+        present = int(dut.REQUANT.value)
     except AttributeError:
         return 0
+    return (11 if enabled else 2) if present else 0

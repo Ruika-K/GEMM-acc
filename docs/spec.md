@@ -262,18 +262,20 @@ which gives one beat per cycle without an extra skid buffer.
 
 `gemm_requant` sits on the element stream after `gemm_out`, outside the core:
 the tile period and the credit loop of the core are not affected, and a run
-gets longer by its latency, 9 cycles, once.
+gets longer by its latency, once: 11 cycles with `REQ_EN`, 2 without.
 
 ```
   0  input register
   1  16 partial products of acc * M0 and 2^(S-1), 3:2 compressor tree to 6 rows
   2  the rest of the tree, to 2 rows
-  3  the add of the two rows: acc * M0 + 2^(S-1), 49 bits    (round half up)
-  4  >> S: a fixed 16, then 0 .. 31
-  5  saturate to 9 bits
-  6  clamp to LO - ZP_OUT .. HI - ZP_OUT
-  7  + ZP_OUT, 8 bits
-     output FIFO, 10 entries
+  3  add of the low 24 bits of the two rows, carry out
+  4  add of the high bits: acc * M0 + 2^(S-1), 49 bits           (round half up)
+  5  >> S: a fixed 16, then 0 .. 31
+  6  all-zero / all-one flags of 4-bit groups of the bits above 8
+  7  saturate to 9 bits
+  8  compare with LO - ZP_OUT and HI - ZP_OUT
+  9  + ZP_OUT in 8 bits, or LO, or HI
+     output FIFO, 12 entries
 ```
 
 * One element per cycle, one multiplier. The pipeline never stalls: like the
@@ -283,12 +285,16 @@ gets longer by its latency, 9 cycles, once.
 * The rounding constant `2^(S-1)` is a 17th row of the multiplier's
   compressor tree, and the clamp comes before the zero point:
   `clamp(y + zp, lo, hi) == clamp(y, lo - zp, hi - zp) + zp`. The constants
-  depend only on the configuration and are registered ahead; no stage has a
-  carry chain longer than 9 bits after the 49-bit add. The 9-bit saturation
-  and the 8-bit add are exact; see [numerics.md](numerics.md).
+  depend only on the configuration and are registered ahead. The 9-bit
+  saturation and the 8-bit add are exact; see [numerics.md](numerics.md).
+* No stage has more than three levels of the tree, a 25-bit add, a 4-bit
+  test or a 9-bit comparison: at the slow corner, and in this flow, a level
+  of the tree takes about 1 ns and wide comparisons become chains of slow
+  4-input ORs. The target is the PE's own speed before layout.
 * The multiplier is a compressor tree and one add, like `gemm_mac_cs`: Yosys'
   Booth multiplier ends in a ripple-carry adder.
-* With `REQ_EN` off, the int32 values pass through with the same latency.
+* With `REQ_EN` off, the int32 values go from the input register straight
+  to the output FIFO.
 * `DONE` and `CYCLES` end when the last element leaves the stage.
 
 ## 3. Parameters

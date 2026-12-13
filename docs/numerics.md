@@ -240,7 +240,7 @@ and sets `ERR`, like a bad dimension.
   one element per cycle, so one multiplier is enough.
 * **Output format unchanged:** one element per `m_axis` beat, the int8 result
   sign-extended to 32 bits. With `REQ_EN = 0` the stage passes the int32
-  results through, and the accelerator behaves exactly as before.
+  results through, and the accelerator behaves as before, 2 cycles later.
 * **`DONE`, `TLAST` and `CYCLES`** must come from the end of the new stage,
   not from `gemm_out`: `DONE` has to be visible to a register read issued
   after the host has seen `TLAST`.
@@ -249,9 +249,12 @@ and sets `ERR`, like a bad dimension.
   stage, once per run (a few cycles), not once per tile.
 * **Pipeline** (`rtl/gemm_requant.sv`): input register; `acc * M0 + 2^(S-1)`
   as two rows from a 3:2 compressor tree, over two stages; the 49-bit add of
-  the two rows; the shift by `S`; saturation to 9 bits; the clamp to
-  `lo - zp .. hi - zp`; `+ zp` in 8 bits; a 10-entry output FIFO. Latency
-  9 cycles, one element per cycle (section 7 for how it got there).
+  the two rows, over two stages; the shift by `S`; the saturation to 9 bits,
+  over two stages; the comparisons with `lo - zp` and `hi - zp`; `+ zp` in
+  8 bits and the choice of the clamp; a 12-entry output FIFO. Latency 11
+  cycles, one element per cycle (section 7 for how it got there). With
+  `REQ_EN = 0` the int32 values go from the input register straight to the
+  FIFO, 2 cycles.
 
 ## 7. Implementation and verification
 
@@ -270,9 +273,13 @@ the testbench. In the first version: rounding without the `+ 1`, the upper
 saturation bound at 255 instead of 2047, the variable shift off by one, and
 the zero point subtracted instead of added. In the present one: no rounding
 row, `lo + zp` instead of `lo - zp`, and the saturation looking at one bit
-too few. Every one failed the edge and random tests. One more change in the
-first version, the lower saturation bound at -2047 instead of -2048, passed,
-as it must: with that margin the outputs are the same.
+too few, and in version 4 the carry between the two halves of the add
+dropped. Every one failed the edge and random tests. Two changes passed, as
+they must: in the first version the lower saturation bound at -2047 instead
+of -2048 (with that margin the outputs are the same), and in version 4 the
+saturation test without its top bit (bit 32 of the shifted value always
+equals bit 31: the value is below 2^31 in magnitude, the extra bit is the
+room for the rounding constant).
 
 **Timing before layout.** `syn/asic/run.py requant`: the stage alone,
 mapped like the chip (ABC script `ABC_DELAY`, 3 ns target at the typical
@@ -283,6 +290,9 @@ corner), timed with OpenSTA.
 | 1: whole compressor tree in one stage, enables on every register | 7 | 117 MHz | 242 MHz | 63 200 um2 |
 | 2: tree over two stages, no enables after the input register | 8 | 131 MHz | 281 MHz | 66 500 um2 |
 | 3: rounding row in the tree, clamp before the zero point | 9 | 136 MHz | 307 MHz | 76 000 um2 |
+| 3 with `synth -noabc`, chip's ABC script | 9 | 145 MHz | 296 MHz | 76 100 um2 |
+| 3 with `synth -noabc`, Yosys' default ABC script | 9 | 67 MHz | 128 MHz | 73 900 um2 |
+| 4: add and saturation over two stages each, clamp after the add, direct pass-through | 11 | pending | pending | pending |
 
 The slowest path of version 1 ran from the input register through the whole
 tree into the register of its two rows: 0.73 ns clock to output, 0.64 ns
@@ -307,11 +317,37 @@ constant goes into the tree, and the clamp moves in front of the zero point
 
 That bought little: in version 3 the saturation alone, a test whether 25
 bits are all equal followed by a 9-bit multiplexer, still made 136 MHz, the
-9-bit comparison 166 MHz, the 49-bit add 154 MHz. Logic that small should
-not take 6 - 7 ns, so the next suspect is the flow rather than the RTL: the
-quick ABC pass at the end of Yosys' `synth` (below). The jobs
-`requant_noabc` and `requant_noabc_dflt` synthesise the same RTL with
-`synth -noabc`, with the chip's ABC script and with Yosys' default one.
+9-bit comparison 166 MHz, the 49-bit add 154 MHz.
+
+**The flow is not the cause.** The suspect was the quick ABC pass at the end
+of Yosys' `synth`, which turns prefix adders into chains (a lone 48-bit add,
+below). Without it (`synth -noabc`, rows 4 and 5 of the table) the stage
+made 145 MHz with the chip's ABC script and 67 MHz with Yosys' default one,
+whose 49-bit add took 12 ns. Small gains in some stages, losses in others:
+the chip flow stays as it is.
+
+**The cells are.** The slowest path of version 3 was the 25-bit test, mapped
+as a chain `or4 -> or3 -> or4 -> or4` of 1.50, 0.97, 1.42 and 1.31 ns, then a
+multiplexer. ABC maps at the typical corner, where a 4-input OR is fast; at
+the slow corner, with its stack of four PMOS transistors, it is 2.5 - 3 times
+slower, more than the 2.1 of the chip as a whole (version 3: 307 against
+136 MHz). Such logic has to be cut by hand, as the control logic was
+(`gemm_dcnt`, `gemm_rem`).
+
+**The target.** The chip runs at 197 MHz after layout because that is the
+speed of the PE (179 MHz at the slow corner before layout, `mac_m4`, 198
+after). A stage of the requantisation that is slower than the PE before
+layout is likely to become the chip's slowest path after it. Every stage of
+the requantisation is therefore cut to at least the PE's speed before
+layout. Version 4: the 49-bit add in two halves of 24 and 25 bits with a
+registered carry (as `gemm_cpa` does at the array edge); the saturation in
+two stages, all-zero and all-one flags of groups of 4 bits, then their
+combination; the comparisons alone in their stage, and the clamp's choice
+after the 8-bit add of the zero point (the add is only chosen when its
+result lies in `lo .. hi`). The first half of the tree, at 177 MHz, is left
+as it is. Version 4 also sends the int32 values of `REQ_EN = 0` from the
+input register straight to the output FIFO, instead of through 9 stages of
+registers.
 
 `syn/asic/stage_slack.py requant` lists the worst slack into every register
 of the stage, by name, so that the next slowest stage shows at once.
@@ -338,9 +374,9 @@ bits); the chip's standard cells take 0.42 mm2, so the stage adds about
 16 % to them. An estimate made here with Yosys alone (45 100 um2 for a
 version close to 1) was a third too low.
 
-**Cycles.** A run takes 9 cycles more than before, once (`throughput` test:
-`530 = 16 x 31 + 34` cycles with the stage, `521 = 16 x 31 + 25` without, for
-16 tiles of a 4 x 4 array). The tile period, 31 cycles there, is the same.
+**Cycles.** A run takes 11 cycles more than before, once; with `REQ_EN = 0`,
+2 cycles more. The tile period is the same (the `throughput` test, 16 tiles of
+a 4 x 4 array: 31 cycles per tile with and without the stage).
 
 ## 8. Open points
 

@@ -16,20 +16,22 @@
 //   1  16 partial products of acc * M0 and the rounding constant 2^(S-1) as
 //      a 17th row; levels 1 - 3 of a 3:2 compressor tree: 17 -> 12 -> 8 -> 6
 //   2  levels 4 - 6: 6 -> 4 -> 3 -> 2 rows
-//   3  the carry-propagate add of the two rows: acc * M0 + 2^(S-1), 49 bits
-//   4  shift right by S = 16 + (S - 16): fixed 16, then 0 .. 31
-//   5  saturate to 9 bits, -256 .. 255
-//   6  clamp to lo - zp .. hi - zp
-//   7  + zp, in 8 bits
+//   3  add of the low 24 bits of the two rows, carry out
+//   4  add of the high bits with that carry: acc * M0 + 2^(S-1), 49 bits
+//   5  shift right by S = 16 + (S - 16): fixed 16, then 0 .. 31
+//   6  saturation, first half: all-zero and all-one flags of 4-bit groups
+//   7  saturation, second half: combine the flags, saturate to 9 bits
+//   8  compare with lo - zp and hi - zp
+//   9  + zp in 8 bits; the comparisons choose between it, lo and hi
 //
-// then an output FIFO. Stages 6 and 7 use clamp(y + zp, lo, hi) ==
+// then an output FIFO. Stages 8 and 9 use clamp(y + zp, lo, hi) ==
 // clamp(y, lo - zp, hi - zp) + zp: lo - zp and hi - zp come from the
-// configuration and are registered ahead, like 2^(S-1), so that no stage has
-// more than a 9-bit comparison or an 8-bit add. The add cannot overflow 8
-// bits: its result lies in lo .. hi. Saturating to 9 bits is exact because
-// lo - zp and hi - zp lie in -255 .. 255: a value above 255 clamps to hi - zp
-// as 255 does, one below -256 to lo - zp as -256 does. model/test_quant.py
-// checks all of it against the reference.
+// configuration and are registered ahead, like 2^(S-1). The add cannot
+// overflow 8 bits when it is chosen, since its result then lies in lo .. hi.
+// Saturating to 9 bits is exact because lo - zp and hi - zp lie in
+// -255 .. 255: a value above 255 clamps to hi - zp as 255 does, one below
+// -256 to lo - zp as -256 does. model/test_quant.py checks all of it against
+// the reference.
 //
 // The multiplier is built like the one of gemm_mac_cs, for the same reason:
 // Yosys' Booth multiplier ends in a ripple-carry adder. The rows are the
@@ -38,13 +40,18 @@
 // rounding constant costs nothing: 16 and 17 rows both take 6 levels.
 //
 // Timing (docs/numerics.md, section 7): at the slow corner a level of the
-// tree takes about 1 ns, so the tree is split over two stages; and carry
-// chains are slow in this flow, so the +1 of the rounding went into the tree
-// and the zero point after the clamp. Only the input register and the valid
-// bits load under an enable: the data registers after it load every cycle
-// (the enable multiplexer was 0.5 ns of every stage), and with the input
-// register holding its value they load the same values while nothing
-// arrives.
+// tree takes about 1 ns, and this flow maps wide additions, comparisons and
+// reductions to chains of 4-input ORs that take 1.3 - 1.5 ns each. No stage
+// therefore has more than three levels of the tree, an add of 25 bits, a
+// test of 4 bits or a comparison of 9 bits; the target is the PE's own
+// speed before layout (179 MHz at the slow corner), so that the stage does
+// not limit the chip. Only the input register and the valid bits load under
+// an enable: the data registers after it load every cycle (the enable
+// multiplexer was 0.5 ns of every stage), and with the input register
+// holding its value they load the same values while nothing arrives.
+//
+// With en_i low the elements go from the input register straight to the
+// output FIFO, unchanged: the int32 results take 2 cycles instead of 11.
 //
 // Flow control: the pipeline never stalls. Like gemm_core, the stage counts
 // credits for its output FIFO: an element is accepted only if the FIFO will
@@ -81,10 +88,10 @@ module gemm_requant #(
     output logic                    m_last_o
 );
 
-    localparam int STAGES = 8;
-    // Accepted in cycle c, an element is in stage 7 in cycle c + 7, in the
-    // head of the FIFO in c + 9 and popped there at the earliest: it holds
-    // its credit for 10 cycles, so 10 credits sustain one element per cycle.
+    localparam int STAGES = 10;
+    // Accepted in cycle c, an element is in stage 9 in cycle c + 9, in the
+    // head of the FIFO in c + 11 and popped there at the earliest: it holds
+    // its credit for 12 cycles, so 12 credits sustain one element per cycle.
     localparam int DEPTH  = STAGES + 2;
     localparam int CW     = $clog2(DEPTH + 1);
     localparam int M0_W   = 16;
@@ -242,69 +249,91 @@ module gemm_requant #(
         carry2_q <= row[LEVELS][1];
     end
 
-    // Stage 3: acc * M0 + 2^(S-1)
-    logic signed [PW-1:0] p3_q;
+    // Stages 3 and 4: acc * M0 + 2^(S-1) = sum + carry, in two halves. Of
+    // the low half only bits 16 .. 23 and the carry out are kept: the shift
+    // drops the 16 bits below.
+    localparam int LO = 24;
+    localparam int HI = PW - LO;
+    logic [LO:0]     lo_sum;
+    logic [LO-17:0]  plo3_q;
+    logic            c3_q;
+    logic [HI-1:0]   shi3_q, chi3_q;
+    assign lo_sum = {1'b0, sum2_q[LO-1:0]} + {1'b0, carry2_q[LO-1:0]};
     always_ff @(posedge clk) begin
-        p3_q <= sum2_q + carry2_q;
+        plo3_q <= lo_sum[LO-1:16];
+        c3_q   <= lo_sum[LO];
+        shi3_q <= sum2_q[PW-1:LO];
+        chi3_q <= carry2_q[PW-1:LO];
     end
 
-    // Stage 4: shift by S
-    logic signed [TW-1:0] p_fix, t4_q;
+    logic signed [TW-1:0] p4_q;          // (acc * M0 + 2^(S-1)) >> 16
+    always_ff @(posedge clk) begin
+        p4_q <= {HI'(shi3_q + chi3_q + HI'(c3_q)), plo3_q};
+    end
+
+    // Stage 5: shift by S - 16
+    logic signed [TW-1:0] t5_q;
     logic        [4:0]    sh;
-    assign p_fix = TW'(p3_q >>> 16);
-    assign sh    = 5'(s_i - 6'd16);
+    assign sh = 5'(s_i - 6'd16);
     always_ff @(posedge clk) begin
-        t4_q <= p_fix >>> sh;
+        t5_q <= p4_q >>> sh;
     end
 
-    // Stage 5: saturate to 9 bits
-    logic signed [8:0] y5_q;
-    logic              t_fits;
-    assign t_fits = (t4_q[TW-1:8] == '0) || (t4_q[TW-1:8] == '1);
-    always_ff @(posedge clk) begin
-        y5_q <= t_fits ? t4_q[8:0] : (t4_q[TW-1] ? 9'sh100 : 9'sh0FF);
-    end
-
-    // Stage 6: clamp to lo - zp .. hi - zp; only the low 8 bits are kept,
-    // since the add of stage 7 is modulo 2^8 anyway
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic signed [8:0] c6;                // bit 8 is not needed, see above
-    /* verilator lint_on UNUSEDSIGNAL */
-    logic        [7:0] c6_q;
-    assign c6 = (y5_q < lo_m_q) ? lo_m_q : (y5_q > hi_m_q) ? hi_m_q : y5_q;
-    always_ff @(posedge clk) begin
-        c6_q <= c6[7:0];
-    end
-
-    // Stage 7: + zp, in 8 bits (the result lies in lo .. hi)
-    logic signed [7:0] out7_q;
-    always_ff @(posedge clk) begin
-        out7_q <= c6_q + zp_i;
-    end
-
-    // The pass-through: the input value follows the pipeline, only while
-    // requantisation is off.
-    logic signed [ACC_W-1:0] acc_q [1:STAGES-1];
-    always_ff @(posedge clk) begin
-        if (!en_i) begin
-            if (v_q[0]) acc_q[1] <= acc0_q;
-            for (int i = 2; i < STAGES; i++) begin
-                if (v_q[i-1]) acc_q[i] <= acc_q[i-1];
-            end
+    // Stage 6: does t fit in 9 bits, i.e. are bits 8 .. TW-1 all equal?
+    // All-zero and all-one flags of groups of 4 of them.
+    localparam int NB = TW - 8;
+    localparam int NG = (NB + 3) / 4;
+    logic [NG-1:0] z6_q, o6_q;
+    logic [8:0]    t6_q;
+    logic          sign6_q;
+    for (genvar g = 0; g < NG; g++) begin : g_sat
+        localparam int W = (NB - 4 * g < 4) ? NB - 4 * g : 4;
+        always_ff @(posedge clk) begin
+            z6_q[g] <= ~|t5_q[8 + 4*g +: W];
+            o6_q[g] <=  &t5_q[8 + 4*g +: W];
         end
+    end
+    always_ff @(posedge clk) begin
+        t6_q    <= t5_q[8:0];
+        sign6_q <= t5_q[TW-1];
+    end
+
+    // Stage 7: saturate to 9 bits
+    logic signed [8:0] y7_q;
+    always_ff @(posedge clk) begin
+        y7_q <= (&z6_q || &o6_q) ? t6_q : (sign6_q ? 9'sh100 : 9'sh0FF);
+    end
+
+    // Stage 8: compare with lo - zp and hi - zp
+    logic       lt8_q, gt8_q;
+    logic [7:0] y8_q;
+    always_ff @(posedge clk) begin
+        lt8_q <= (y7_q < lo_m_q);
+        gt8_q <= (y7_q > hi_m_q);
+        y8_q  <= y7_q[7:0];
+    end
+
+    // Stage 9: + zp in 8 bits, then the clamp chooses
+    logic signed [7:0] out9_q;
+    always_ff @(posedge clk) begin
+        out9_q <= lt8_q ? lo_i : gt8_q ? hi_i : y8_q + zp_i;
     end
 
     // ------------------------------------------------------------------
     // Output FIFO: sign-extended element and last
     // ------------------------------------------------------------------
+    // With requantisation off, the element goes in from the input
+    // register. en_i does not change while elements are in flight.
     logic [AXIS_W:0] fifo_in, fifo_out;
-    assign fifo_in = {last_q[STAGES-1],
-                      en_i ? AXIS_W'(out7_q) : AXIS_W'(acc_q[STAGES-1])};
+    logic            push;
+    assign push    = en_i ? v_q[STAGES-1] : v_q[0];
+    assign fifo_in = en_i ? {last_q[STAGES-1], AXIS_W'(out9_q)}
+                          : {last_q[0], AXIS_W'(acc0_q)};
 
     gemm_fifo #(.WIDTH(AXIS_W + 1), .DEPTH(DEPTH)) u_fifo (
         .clk    (clk),
         .rst_n  (rst_n),
-        .push_i (v_q[STAGES-1]),
+        .push_i (push),
         .data_i (fifo_in),
         .valid_o(m_valid_o),
         .ready_i(m_ready_i),

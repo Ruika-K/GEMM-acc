@@ -15,7 +15,7 @@ from vectors import edge_cases, is_tie, random_bursts  # noqa: E402
 
 SEED = int(os.environ.get("TB_SEED", "1"))
 CLK_NS = 10
-LATENCY = 9          # accepted in cycle c, first offered on m_axis in cycle c + 9
+LATENCY = 11         # accepted in cycle c, first offered on m_axis in cycle c + 11
 
 
 def golden(acc, m0, s, zp, lo, hi):
