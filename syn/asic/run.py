@@ -135,6 +135,15 @@ def jobs():
         # and the slow corner came out at 117 MHz).
         "requant": dict(top="gemm_requant", sources=REQUANT, params={}, abc="delay",
                         period=PERIOD_MUL),
+        # The same without the quick ABC pass at the end of Yosys' synth
+        # (synth -noabc), which turns prefix adders and wide comparisons into
+        # chains before the mapping for delay sees them; with the ABC script
+        # of the chip and with Yosys' default one. An experiment: the chip
+        # flow itself is unchanged.
+        "requant_noabc": dict(top="gemm_requant", sources=REQUANT, params={}, abc="delay",
+                              period=PERIOD_MUL, synth_args="-noabc"),
+        "requant_noabc_dflt": dict(top="gemm_requant", sources=REQUANT, params={},
+                                   period=PERIOD_MUL, synth_args="-noabc"),
     }
     for seg in SEGS:
         out[f"mac_s{seg}"] = dict(top="gemm_mac", sources=MAC, params={"ACC_SEG": seg},
@@ -245,7 +254,7 @@ def synth(name, job, work):
         {f"chparam {chparam} {job['top']}" if chparam else ""}
         hierarchy -top {job['top']}
         rename -top {job['top']}
-        synth -booth {extra}
+        synth -booth {extra} {job.get('synth_args', '')}
         opt -purge
         dfflibmap -liberty {lib} {dont_use()}
         abc -liberty {lib} {dont_use()} -constr {work / 'abc.constr'} -D {period_ps} {abc_script}

@@ -282,7 +282,7 @@ corner), timed with OpenSTA.
 |---|---|---|---|---|
 | 1: whole compressor tree in one stage, enables on every register | 7 | 117 MHz | 242 MHz | 63 200 um2 |
 | 2: tree over two stages, no enables after the input register | 8 | 131 MHz | 281 MHz | 66 500 um2 |
-| 3: rounding row in the tree, clamp before the zero point | 9 | pending | pending | pending |
+| 3: rounding row in the tree, clamp before the zero point | 9 | 136 MHz | 307 MHz | 76 000 um2 |
 
 The slowest path of version 1 ran from the input register through the whole
 tree into the register of its two rows: 0.73 ns clock to output, 0.64 ns
@@ -304,6 +304,14 @@ that maps them to ripple chains (the same effect as in the control logic,
 removes both chains instead of adding stages for them: the rounding
 constant goes into the tree, and the clamp moves in front of the zero point
 (sections 4 and 5), which leaves a 9-bit comparison and an 8-bit add.
+
+That bought little: in version 3 the saturation alone, a test whether 25
+bits are all equal followed by a 9-bit multiplexer, still made 136 MHz, the
+9-bit comparison 166 MHz, the 49-bit add 154 MHz. Logic that small should
+not take 6 - 7 ns, so the next suspect is the flow rather than the RTL: the
+quick ABC pass at the end of Yosys' `synth` (below). The jobs
+`requant_noabc` and `requant_noabc_dflt` synthesise the same RTL with
+`synth -noabc`, with the chip's ABC script and with Yosys' default one.
 
 `syn/asic/stage_slack.py requant` lists the worst slack into every register
 of the stage, by name, so that the next slowest stage shows at once.
