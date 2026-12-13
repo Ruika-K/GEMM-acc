@@ -292,7 +292,7 @@ corner), timed with OpenSTA.
 | 3: rounding row in the tree, clamp before the zero point | 9 | 136 MHz | 307 MHz | 76 000 um2 |
 | 3 with `synth -noabc`, chip's ABC script | 9 | 145 MHz | 296 MHz | 76 100 um2 |
 | 3 with `synth -noabc`, Yosys' default ABC script | 9 | 67 MHz | 128 MHz | 73 900 um2 |
-| 4: add and saturation over two stages each, clamp after the add, direct pass-through | 11 | pending | pending | pending |
+| 4: add and saturation over two stages each, clamp after the add, direct pass-through | 11 | **188 MHz** | 382 MHz | 73 100 um2 |
 
 The slowest path of version 1 ran from the input register through the whole
 tree into the register of its two rows: 0.73 ns clock to output, 0.64 ns
@@ -349,6 +349,12 @@ as it is. Version 4 also sends the int32 values of `REQ_EN = 0` from the
 input register straight to the output FIFO, instead of through 9 stages of
 registers.
 
+Version 4 makes 188 MHz at the slow corner before layout, above the PE's 179.
+The stages now lie close together: the clamp and zero point 188, the first
+half of the tree 198 - 211, the high half of the add 199, the second half of
+the tree 204, the output FIFO 214 MHz. 1080 flip-flops, 73 100 um2, about
+17 % on top of the chip's standard cells.
+
 `syn/asic/stage_slack.py requant` lists the worst slack into every register
 of the stage, by name, so that the next slowest stage shows at once.
 
@@ -380,8 +386,8 @@ a 4 x 4 array: 31 cycles per tile with and without the stage).
 
 ## 8. Open points
 
-* Synthesis at the slow corner, then the stage in the chip: place and route,
-  gate-level simulation, sign-off (Reset 3 of the plan).
+* The stage in the chip: synthesis, place and route, gate-level simulation,
+  sign-off. The chip ran at 197 MHz without it.
 * Per-channel scaling, if there is time at the end (it is in the cut list):
   a memory of `(M0, S)` per column, loaded like the bias, read with the
   column index that `gemm_out` already knows.
