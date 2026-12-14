@@ -384,10 +384,80 @@ version close to 1) was a third too low.
 2 cycles more. The tile period is the same (the `throughput` test, 16 tiles of
 a 4 x 4 array: 31 cycles per tile with and without the stage).
 
+**The chip, with older tools.** The chip with the stage (`chip_8_m4`) and
+without it (`chip_8_m4_base`, `REQUANT = 0`) went through the whole flow in
+a cloud session, with the same tools for both: OpenROAD 2.0-12381 and
+OpenSTA 2.5.0 (both 2024-02), Yosys 0.71, Magic 8.3.465, Netgen 1.5.272,
+KLayout 0.28.16, open_pdks 1.0.471, SRAM macros of VLSIDA/sky130_sram_macros
+965df15. The flow is written for OpenROAD 26Q3; a layer outside the
+repository renamed or dropped the options the old tools do not know, and
+worked around three of their faults: detailed routing crashed on the wider
+SRAM clock-tree wires (non-default rule; dropped, those wires keep the
+default width), the antenna repair after detailed routing stopped with an
+error (skipped; the nets left are counted below), and OpenSTA did not finish
+the slow-corner reports inside OpenROAD (the routed layout is written before
+them; the numbers below come from `sta_flat.tcl`, as in the flow). These
+numbers compare the two chips; the chip's own numbers are those of the
+OpenROAD 26Q3 run in `syn/asic/pnr_results.csv` and `signoff_results.csv`,
+where the stage is not yet included.
+
+| | without the stage | with the stage | difference |
+|---|---|---|---|
+| synthesis: area / flip-flops / slow corner | 757 949 um2 / 13 761 / 143 MHz | 831 235 um2 / 14 842 / 144 MHz | +73 286 um2 / +1 081 |
+| after layout: standard cells and macros | 5 131 097 um2 | 5 214 510 um2 | +83 413 um2 (+1.6 %) |
+| die, utilisation | 9.89 mm2, 53 % | 9.89 mm2, 53 % | 0 |
+| slow corner after layout (worst path) | 148 MHz (`u_load`, -1.771 ns) | 172 MHz (`u_load`, -0.800 ns) | |
+| worst path into the stage, slow corner | | -0.459 ns = 183 MHz (`p4_q`) | |
+| routing DRC | 0 | 0 | 0 |
+| KLayout DRC | 1 156 (li.3, li.1) | 1 229 (li.3, li.1) | +73 |
+| LVS | do not match | do not match | |
+| antenna nets left | 341 | 351 | +10 |
+| gate-level simulation, registers at 0 / at 1 | 19 / 12 of 19 pass (see below) | 19 / 19 of 19 pass | |
+
+What these numbers say:
+
+* **Timing.** In both chips the slowest path is in the loader (`u_load`),
+  not in the stage. The old `repair_timing` gives up early (in the chip with
+  the stage: 1 006 endpoints over the period, 11 buffers inserted, 31 cells
+  resized), so where each run ends depends on chance: that the chip with the
+  stage comes out faster than the one without says nothing about the stage.
+  What counts is that the stage's slowest path after layout (183 MHz, the
+  high half of the 49-bit add, `p4_q`) is faster than the rest of the chip.
+  Whether it stays above 197 MHz needs the OpenROAD 26Q3 run.
+* **Sign-off.** These tools do not reproduce a clean sign-off even for the
+  unchanged PE macro (KLayout 18 li.3, LVS no match; clean with 26Q3), so
+  they cannot show that the chip is clean. Every KLayout violation outside
+  the PE macro lies on a filler or decap cell (1 138 of 1 138 without the
+  stage, 1 211 of 1 211 with it), none on a logic cell; their number follows
+  the number of decap cells. LVS fails on two things of the tools: Magic
+  names the pins of the antenna diode device `1`/`2` where the PDK's SPICE
+  says `anode`/`cathode`, and the extraction connects signal nets to the
+  power pins of decap cells, the cells of the li violations. The stage adds
+  no new kind of violation.
+* **Gate-level simulation.** The routed netlist with the stage passes all 19
+  tests, the four of the stage included (`requant_runs` alone 102 us of
+  simulated time), with all registers starting at 0 and at 1. The chip
+  without the stage fails 12 tests with registers starting at 1: the test
+  bench's clock has an edge at time 0, before the zero-delay netlist has
+  settled, and registers capture X there. The A read address of `gemm_seq`
+  (`a_addr_q`, not reset; `start` clears it) keeps the X: bit 9's next value
+  is `(t1 & t2) | ...`, where `t1` and `t2` both depend on the bit and their
+  product is 0 while `start` is 1, but X & X stays X in simulation. The X
+  reaches the read chip select of the A memory and from there the outputs.
+  With the clock held off until 50 ps (the edge at time 0 removed, nothing
+  else changed) all 19 tests pass with registers at 0 and at 1. Whether
+  a register catches the X at time 0 depends on the netlist (the depth of
+  its buffering in delta cycles), so it can come back with any new layout.
+
 ## 8. Open points
 
-* The stage in the chip: synthesis, place and route, gate-level simulation,
-  sign-off. The chip ran at 197 MHz without it.
+* The stage in the chip with OpenROAD 26Q3: place and route, gate-level
+  simulation, sign-off. Until then: PE macro signed off clean, the chip with
+  the stage in progress. The chip ran at 197 MHz without the stage.
+* Gate-level simulation: remove the clock edge at time 0 in the wrapper of
+  `syn/asic/gls.py` (see section 7), so that the X captured there cannot
+  survive in registers that are not reset; or reset `a_addr_q` (and the
+  other address registers of `gemm_seq`) in the RTL.
 * Per-channel scaling, if there is time at the end (it is in the cut list):
   a memory of `(M0, S)` per column, loaded like the bias, read with the
   column index that `gemm_out` already knows.
